@@ -28,7 +28,7 @@ export class CityView {
     });
     const ruinMat = new THREE.MeshStandardMaterial({ map: facadeTextures(200, '#3f3d38', 0).map, roughness: 1 });
     const houseMats = [0, 1, 2, 3].map((k) => {
-      const t = facadeTextures(300 + k, ['#7a5b45', '#6b6152', '#80634a', '#5f584f'][k], 0.55);
+      const t = facadeTextures(300 + k, ['#7a5b45', '#6b6152', '#80634a', '#5f584f'][k], 0.35);
       const m = new THREE.MeshStandardMaterial({ map: t.map, emissiveMap: t.emissive, emissive: 0xffffff, emissiveIntensity: 0, roughness: 0.85 });
       this.windowMats.push(m);
       return m;
@@ -70,7 +70,7 @@ export class CityView {
     const houseGeos: THREE.BufferGeometry[][] = [[], [], [], []];
     const roofSlate: THREE.BufferGeometry[] = [], roofCopper: THREE.BufferGeometry[] = [], doors: THREE.BufferGeometry[] = [], chimneys: THREE.BufferGeometry[] = [];
     for (const h of c.houses) {
-      houseGeos[h.seed % 4].push(placed(worldBox(h.w, h.h, h.d, 4), h.x, y + h.h / 2, h.z));
+      houseGeos[h.seed % 4].push(placed(worldBox(h.w, h.h, h.d, 13), h.x, y + h.h / 2, h.z));
       const roof = new THREE.CylinderGeometry(0, Math.max(h.w, h.d) * 0.75, h.kind === 'chapel' ? 6 : 2.6, 4, 1);
       roof.rotateY(Math.PI / 4);
       roof.scale(h.w / Math.max(h.w, h.d), 1, h.d / Math.max(h.w, h.d));
@@ -155,7 +155,13 @@ export class CityView {
       this.interactables.set(`pier:${c.id}:${pi}:board`, board);
       this.boards.push({ cityId: c.id, pier: pi, ctx: tc.ctx, tex: tc.texture, last: '' });
       // panneau du nom de la ville
-      const sign = new THREE.Mesh(new THREE.PlaneGeometry(4, 0.8), new THREE.MeshStandardMaterial({ map: plaqueTexture(c.name.toUpperCase(), '#2e2418', '#d8b060'), roughness: 0.6, side: THREE.DoubleSide }));
+      const sign = new THREE.Group();
+      const signMat = new THREE.MeshStandardMaterial({ map: plaqueTexture(c.name.toUpperCase(), '#2e2418', '#d8b060'), roughness: 0.6 });
+      for (const face of [0, Math.PI]) {
+        const pl = new THREE.Mesh(new THREE.PlaneGeometry(4, 0.8), signMat);
+        pl.rotation.y = face; pl.position.z = face ? -0.02 : 0.02;
+        sign.add(pl);
+      }
       sign.position.set(p.root.x + p.dir.x * 1, y + 3.4, p.root.z + p.dir.z * 1);
       sign.rotation.y = p.yaw;
       this.group.add(sign);
@@ -232,7 +238,7 @@ function towerGeos(t: TowerDef, ruined: boolean): THREE.BufferGeometry[] {
   const out: THREE.BufferGeometry[] = [];
   const bottom = Math.max(t.bottom, -60);
   const h = t.top - bottom;
-  out.push(placed(worldBox(t.w, h, t.d, 6), t.x, bottom + h / 2, t.z));
+  out.push(placed(worldBox(t.w, h, t.d, 18), t.x, bottom + h / 2, t.z));
   if (ruined) {
     // silhouette déchiquetée
     const rng = new Rng(t.seed);
