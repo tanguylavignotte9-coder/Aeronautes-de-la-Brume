@@ -10,6 +10,7 @@ import { DT } from '../shared/constants';
 export class LocalServer {
   private acc = 0;
   paused = false;
+  readonly simStats = { ms: 0, steps: 0 };
   readonly prev: PrevPoses = { ships: {}, players: {}, npcs: [] };
   private constructor(readonly sim: Simulation) {}
 
@@ -21,11 +22,16 @@ export class LocalServer {
 
   /** Fait avancer la simulation ; retourne la fraction de tick restante. */
   advance(realDt: number): number {
-    if (this.paused) return 1;
+    if (this.paused) { this.simStats.ms = 0; this.simStats.steps = 0; return 1; }
+    const t0 = performance.now();
     this.acc += Math.min(realDt, 0.25);
     let n = 0;
-    while (this.acc >= DT && n < 15) { this.snapshotPrev(); this.sim.step(); this.acc -= DT; n++; }
-    if (n === 15) this.acc = 0;
+    // au plus 4 ticks par image : si la machine décroche, le temps de jeu ralentit
+    // au lieu de s'emballer (spirale de la mort)
+    while (this.acc >= DT && n < 4) { this.snapshotPrev(); this.sim.step(); this.acc -= DT; n++; }
+    if (this.acc > DT * 2) this.acc = DT * 2;
+    this.simStats.ms = performance.now() - t0;
+    this.simStats.steps = n;
     return this.acc / DT;
   }
 
@@ -43,6 +49,7 @@ export class LocalServer {
       playerId,
       def: server.sim.def,
       prev: server.prev,
+      simStats: server.simStats,
       get state() { return server.sim.state; },
       send: (cmd) => server.receive(cmd),
       pump: (dt) => server.advance(dt),

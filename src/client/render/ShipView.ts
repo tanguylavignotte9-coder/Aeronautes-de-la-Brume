@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { ShipState, WorldState } from '../../shared/sim/state';
 import { SHIP, SHIP_COLLIDERS, SHIP_CONTROLS, SHIP_GAUGES, SHIP_PROPS, type ShipControlKind } from '../../shared/sim/shipLayout';
 import { mats } from './materials';
-import { worldBox, mesh } from './geo';
+import { worldBox, mesh, merge } from './geo';
 import { dialTexture, compassTexture, clockTexture, plaqueTexture, textCanvas } from './textures';
 
 const V = (p: { x: number; y: number; z: number }) => new THREE.Vector3(p.x, p.y, p.z);
@@ -28,6 +28,8 @@ export class ShipView {
   private compassCard: THREE.Object3D;
   private clockHands: { h: THREE.Object3D; m: THREE.Object3D } | null = null;
   private piston = new THREE.Group();
+  private details: THREE.Object3D[] = [];
+  private detailOn = true;
   ledger: { ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture; last: string } | null = null;
   /** Points d'émission (repère local) pour les particules et le son. */
   readonly chimneyTop = new THREE.Vector3(0, 5.6, 10.6);
@@ -146,7 +148,7 @@ export class ShipView {
     const handle = mesh(new THREE.BoxGeometry(0.06, 0.2, 0.06), M.brass); handle.position.set(0.58, 0, -0.06);
     this.furnaceDoor.add(door, handle); this.furnaceDoor.position.set(-0.33, 0.75, 5.5); g.add(this.furnaceDoor);
     this.controls.set('furnace', this.furnaceDoor);
-    this.fireLight.position.set(0, 0.8, 5.0); g.add(this.fireLight);
+    this.fireLight.position.set(0, 0.8, 5.0); if (isPlayer) g.add(this.fireLight);
     // cheminée
     const stack = mesh(new THREE.CylinderGeometry(0.35, 0.4, 4.0, 12), M.blackIron); stack.position.set(0, 4.3, 10.6); g.add(stack);
     const cap = mesh(new THREE.CylinderGeometry(0.55, 0.35, 0.4, 12), M.copper); cap.position.set(0, 6.3 - 0.5, 10.6); g.add(cap);
@@ -187,7 +189,7 @@ export class ShipView {
     // fanal
     this.lanternBulb = new THREE.MeshStandardMaterial({ color: 0x7a6a40, emissive: 0xffc070, emissiveIntensity: 0 });
     const lant = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), this.lanternBulb); lant.position.set(0, 2.45, -11.6); g.add(lant);
-    this.lanternLight.position.set(0, 2.3, -11.4); g.add(this.lanternLight);
+    this.lanternLight.position.set(0, 2.3, -11.4); if (isPlayer) g.add(this.lanternLight);
     const switchObj = mesh(new THREE.BoxGeometry(0.08, 0.2, 0.1), M.brass); switchObj.position.copy(V(SHIP_CONTROLS.find((c) => c.kind === 'lantern')!.pos)); g.add(switchObj);
     this.controls.set('lantern', switchObj);
 
@@ -266,6 +268,25 @@ export class ShipView {
       g.add(clock);
       this.clockHands = { h: hh, m: mm };
     }
+
+    // objets animés : exclus de la fusion
+    const dyn = (o: THREE.Object3D | null | undefined) => { if (o) o.userData.dynamic = true; };
+    for (const o of this.controls.values()) dyn(o);
+    for (const n of this.needles) dyn(n.obj);
+    this.props.forEach(dyn);
+    [this.rudder, this.piston, this.coalPile, this.waterLevel, this.furnaceDoor, this.compassCard, this.envelope, this.clockHands?.h, this.clockHands?.m].forEach(dyn);
+    this.details = bakeStatic(g);
+    for (const o of this.controls.values()) this.details.push(o);
+    for (const n of this.needles) this.details.push(n.obj);
+    this.details.push(this.piston, this.coalPile, this.waterLevel, this.furnaceDoor, this.compassCard);
+    if (this.clockHands) this.details.push(this.clockHands.h, this.clockHands.m);
+  }
+
+  /** Niveau de détail : les petites pièces ne sont dessinées que de près. */
+  setDetail(on: boolean) {
+    if (on === this.detailOn) return;
+    this.detailOn = on;
+    for (const d of this.details) d.visible = on;
   }
 
   update(s: ShipState, w: WorldState, dtReal: number, pose: { x: number; y: number; z: number; yaw: number; pitch: number; roll: number }) {
@@ -391,4 +412,37 @@ function manualTexture(): THREE.CanvasTexture {
   ];
   lines.forEach((l, i) => g.fillText(l, 20, 80 + i * 25));
   return texture;
+}
+
+/** Fusionne toutes les pièces fixes par matériau : quelques draw calls au lieu de centaines. */
+function bakeStatic(root: THREE.Group): THREE.Object3D[] {
+  root.updateMatrixWorld(true);
+  const details: THREE.Object3D[] = [];
+  const byMat = new Map<string, { mat: THREE.Material; small: boolean; geos: THREE.BufferGeometry[]; shadow: boolean }>();
+  const victims: THREE.Mesh[] = [];
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || Array.isArray(m.material)) return;
+    for (let a: THREE.Object3D | null = o; a && a !== root; a = a.parent) if (a.userData.dynamic) return;
+    if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+    const scale = new THREE.Vector3().setFromMatrixScale(m.matrixWorld);
+    const small = m.geometry.boundingSphere!.radius * Math.max(scale.x, scale.y, scale.z) < 0.7;
+    const key = m.material.uuid + (small ? ':s' : '');
+    const entry = byMat.get(key) ?? { mat: m.material, small, geos: [], shadow: false };
+    entry.geos.push(m.geometry.clone().applyMatrix4(m.matrixWorld));
+    entry.shadow ||= m.castShadow && !small;
+    byMat.set(key, entry);
+    victims.push(m);
+  });
+  for (const e of byMat.values()) {
+    let merged: THREE.BufferGeometry | null = null;
+    try { merged = merge(e.geos); } catch { merged = null; }
+    if (!merged) continue;
+    const out = new THREE.Mesh(merged, e.mat);
+    out.castShadow = e.shadow; out.receiveShadow = true;
+    root.add(out);
+    if (e.small) details.push(out);
+  }
+  for (const v of victims) v.removeFromParent();
+  return details;
 }

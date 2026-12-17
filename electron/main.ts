@@ -1,5 +1,6 @@
 import { app, BrowserWindow } from 'electron';
 import path from 'node:path';
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -16,6 +17,12 @@ function createWindow(): void {
       nodeIntegration: false,
       backgroundThrottling: false,
     },
+  });
+  // rapports de performance : enregistrés directement dans <jeu>/rapports/
+  win.webContents.session.on('will-download', (_e, item) => {
+    const dir = path.join(__dirname, '..', 'rapports');
+    fs.mkdirSync(dir, { recursive: true });
+    item.setSavePath(path.join(dir, item.getFilename()));
   });
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (devUrl) void win.loadURL(devUrl);

@@ -13,6 +13,9 @@ import { Particles } from './render/Particles';
 import { mats } from './render/materials';
 import { Audio } from './audio/Audio';
 import { Input } from './input/Input';
+import { loadQuality, saveQuality, type QualitySettings } from './Settings';
+import { PerfMonitor } from './debug/PerfMonitor';
+import { GpuTimer } from './debug/GpuTimer';
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const lerpAngle = (a: number, b: number, t: number) => {
@@ -48,10 +51,13 @@ export class Game {
   private boardTimer = 0;
   private time = 0;
   private fadeEl = document.getElementById('fade')!;
+  readonly quality: QualitySettings = loadQuality();
+  readonly perf: PerfMonitor;
+  private gpu: GpuTimer;
+  private lastFrameT = performance.now();
 
   constructor(private conn: GameConnection, canvas: HTMLCanvasElement) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.quality.antialias, powerPreference: 'high-performance' });
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -61,10 +67,29 @@ export class Game {
     this.env = new Environment(this.scene);
     this.city = new CityView(conn.def);
     this.scene.add(this.city.group, this.camera, this.particles.points);
-    for (let i = 0; i < 6; i++) {
+    // petit réservoir de lumières, déplacé sur les réverbères les plus proches
+    for (let i = 0; i < 3; i++) {
       const l = new THREE.PointLight(0xffb060, 0, 18, 1.5);
       this.lampLights.push(l); this.scene.add(l);
     }
+    this.gpu = new GpuTimer(this.renderer.getContext() as WebGL2RenderingContext);
+    this.perf = new PerfMonitor({
+      renderer: this.renderer, scene: this.scene, quality: this.quality,
+      gameInfo: () => {
+        const st = this.conn.state;
+        const me = st.players[this.conn.playerId];
+        const ship = st.ships[me.shipId];
+        const near = this.conn.def.cities.map((c) => ({ c, d: Math.hypot(c.center.x - me.pos.x, c.center.z - me.pos.z) })).sort((a, b) => a.d - b.d)[0];
+        return {
+          position: `${me.pos.x.toFixed(0)}, ${me.pos.y.toFixed(0)}, ${me.pos.z.toFixed(0)}`,
+          'ville proche': `${near.c.name} (${near.d.toFixed(0)} m)`,
+          'à bord': !!me.onShip, 'en vol': !ship?.moored, heure: (st.hours % 24).toFixed(1),
+        };
+      },
+      extraCounts: () => ({ particules: this.particles.count, 'PNJ visibles': this.npcs.filter((n) => n.root.visible).length, caisses: this.crates.size }),
+    });
+    this.perf.onSetting = (k) => this.cycleSetting(k);
+    this.applyQuality();
     this.slotGhost = new THREE.Mesh(new THREE.BoxGeometry(CRATE_SIZE, CRATE_SIZE, CRATE_SIZE), new THREE.MeshBasicMaterial({ color: 0xffd090, transparent: true, opacity: 0.12, depthWrite: false }));
     this.slotGhost.visible = false;
     this.scene.add(this.slotGhost);
@@ -79,6 +104,51 @@ export class Game {
     addEventListener('resize', () => this.resize());
   }
 
+  private cycleSetting(k: string) {
+    const q = this.quality;
+    const next = <T,>(arr: readonly T[], v: T) => arr[(arr.indexOf(v) + 1) % arr.length];
+    if (k === '1') q.renderScale = next([1, 0.85, 0.75, 0.6, 0.5], q.renderScale);
+    if (k === '2') q.shadows = next(['high', 'low', 'off'] as const, q.shadows);
+    if (k === '3') q.fogLayers = next([4, 2, 1] as const, q.fogLayers);
+    if (k === '4') q.lampLights = q.lampLights ? 0 : 3;
+    if (k === '5') q.maxFps = next([0, 60, 30] as const, q.maxFps);
+    if (k === '6') q.antialias = !q.antialias;
+    saveQuality(q);
+    this.applyQuality();
+  }
+
+  private applyQuality() {
+    const q = this.quality;
+    // au-delà de 1, le coût explose sur les écrans haute densité : plafonné à 1
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 1) * q.renderScale);
+    this.resize();
+    const wantShadows = q.shadows !== 'off';
+    if (this.renderer.shadowMap.enabled !== wantShadows) {
+      this.renderer.shadowMap.enabled = wantShadows;
+      this.scene.traverse((o) => {
+        const m = (o as THREE.Mesh).material;
+        if (m) (Array.isArray(m) ? m : [m]).forEach((x) => (x.needsUpdate = true));
+      });
+    }
+    const size = q.shadows === 'high' ? 2048 : 1024;
+    const sun = this.env.sun;
+    if (sun.shadow.mapSize.x !== size) {
+      sun.shadow.mapSize.set(size, size);
+      sun.shadow.map?.dispose();
+      (sun.shadow as { map: THREE.WebGLRenderTarget | null }).map = null;
+    }
+    sun.castShadow = wantShadows;
+    this.env.setFogLayers(q.fogLayers);
+    for (const l of this.lampLights) l.visible = q.lampLights > 0;
+  }
+
+  /** Limite de FPS : la boucle demande si elle doit dessiner cette image. */
+  shouldRender(now: number): boolean {
+    const cap = this.quality.maxFps;
+    if (!cap) return true;
+    return now - this.lastFrameT >= 1000 / cap - 1;
+  }
+
   private resize() {
     this.renderer.setSize(innerWidth, innerHeight);
     this.camera.aspect = innerWidth / innerHeight;
@@ -86,6 +156,9 @@ export class Game {
   }
 
   frame(dt: number) {
+    const tStart = performance.now();
+    const frameMs = tStart - this.lastFrameT;
+    this.lastFrameT = tStart;
     this.time += dt;
     const conn = this.conn;
     const st = conn.state;
@@ -105,7 +178,9 @@ export class Game {
     const wheel = inp.takeWheel();
     if (wheel) conn.send({ kind: 'nudge', playerId: me.id, amount: wheel });
 
+    const tSim0 = performance.now();
     const alpha = conn.pump(dt);
+    const tSim1 = performance.now();
 
     // ----- dirigeables -----
     for (const s of Object.values(st.ships)) {
@@ -116,6 +191,7 @@ export class Game {
         this.scene.add(v.group);
       }
       v.update(s, st, dt, this.shipPose(s, alpha));
+      v.setDetail(v.group.position.distanceToSquared(this.camera.position) < 150 * 150);
     }
 
     // ----- caisses -----
@@ -246,7 +322,18 @@ export class Game {
     this.fadeEl.style.opacity = String(me.blackout);
     this.fadeEl.style.transition = 'none';
 
+    const tRender0 = performance.now();
+    this.gpu.poll();
+    this.gpu.begin();
     this.renderer.render(this.scene, this.camera);
+    this.gpu.end();
+    const tEnd = performance.now();
+    const info = this.renderer.info.render;
+    this.perf.push({
+      t: tEnd, frame: frameMs, sim: tSim1 - tSim0, steps: conn.simStats.steps,
+      update: tRender0 - tStart - (tSim1 - tSim0), render: tEnd - tRender0, gpu: this.gpu.lastMs,
+      calls: info.calls, tris: info.triangles,
+    });
   }
 
   private shipPose(s: ShipState, alpha: number) {
@@ -329,7 +416,7 @@ export class Game {
       .slice(0, this.lampLights.length);
     this.lampLights.forEach((l, i) => {
       const lamp = lamps[i];
-      if (!lamp || night < 0.35) { l.intensity = 0; return; }
+      if (!lamp || night < 0.35 || !l.visible) { l.intensity = 0; return; }
       l.position.copy(lamp.p);
       l.intensity = 6 * Math.min(1, (night - 0.35) * 4);
     });

@@ -33,6 +33,8 @@ npm run typecheck
 | Ouvrir / fermer une vanne, tourner la barre | maintenir clic gauche / clic droit, ou molette |
 | Levier à crans (marche) | clic gauche / clic droit |
 | Plein écran / outils dev | F11 / F12 |
+| Panneau de performance | F3 (touches 1 à 6 : réglages graphiques à chaud) |
+| Rapport de performance (10 s) | F4 → fichier dans `rapports/` + presse-papier |
 
 Une note du précédent capitaine, affichée dans la cabine, résume la conduite du navire.
 

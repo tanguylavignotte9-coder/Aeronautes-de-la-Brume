@@ -100,6 +100,17 @@ export class Environment {
     scene.add(floor);
   }
 
+  /** Nombre de couches de brume animées affichées (1, 2 ou 4). */
+  setFogLayers(n: number) {
+    const step = 4 / n;
+    for (let i = 0; i < 4; i++) {
+      const l = this.fogLayers[i];
+      l.visible = i % step === 0;
+      const m = l.material as THREE.ShaderMaterial;
+      m.uniforms.layer.value = i;
+    }
+  }
+
   update(hours: number, camPos: THREE.Vector3, wind: { x: number; z: number }, t: number) {
     const h = hours % 24;
     const ang = ((h - 6) / 24) * Math.PI * 2; // 6h : lever, 12h : zénith

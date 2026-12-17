@@ -25,10 +25,11 @@ async function boot() {
 
   let last = performance.now();
   const loop = (now: number) => {
+    requestAnimationFrame(loop);
+    if (!game.shouldRender(now)) return;
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     game.frame(dt);
-    requestAnimationFrame(loop);
   };
   requestAnimationFrame(loop);
   (window as unknown as { __game: unknown }).__game = { game, server };

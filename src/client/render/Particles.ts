@@ -12,6 +12,7 @@ export class Particles {
   private col = new Float32Array(this.max * 4);
   private size = new Float32Array(this.max);
   readonly points: THREE.Points;
+  get count() { return this.list.length; }
 
   constructor() {
     this.geo.setAttribute('position', new THREE.BufferAttribute(this.pos, 3));

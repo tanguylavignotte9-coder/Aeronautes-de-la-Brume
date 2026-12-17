@@ -16,6 +16,8 @@ export interface GameConnection {
   send(cmd: ClientCommand): void;
   /** Avance le temps (solo : fait tourner la simulation à pas fixe). Retourne l'alpha d'interpolation. */
   pump(realDt: number): number;
+  /** Mesures de la dernière avancée de la simulation (diagnostic). */
+  readonly simStats: { ms: number; steps: number };
 }
 
 export interface PrevPoses {
