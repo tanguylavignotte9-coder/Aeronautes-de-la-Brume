@@ -1,0 +1,408 @@
+import * as THREE from 'three';
+import type { GameConnection } from '../shared/net/connection';
+import type { PlayerInput } from '../shared/protocol';
+import type { ShipState } from '../shared/sim/state';
+import { PLAYER_EYE, FOG_TOP } from '../shared/constants';
+import { SHIP_CARGO_SLOTS, CRATE_SIZE, SHIP_CONTROLS } from '../shared/sim/shipLayout';
+import { localToWorld } from '../shared/math';
+import { Environment } from './render/Environment';
+import { CityView } from './render/CityView';
+import { ShipView } from './render/ShipView';
+import { crateMesh, npcMesh } from './render/ActorsView';
+import { Particles } from './render/Particles';
+import { mats } from './render/materials';
+import { Audio } from './audio/Audio';
+import { Input } from './input/Input';
+
+const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+const lerpAngle = (a: number, b: number, t: number) => {
+  let d = b - a;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d < -Math.PI) d += Math.PI * 2;
+  return a + d * t;
+};
+
+export class Game {
+  readonly renderer: THREE.WebGLRenderer;
+  readonly scene = new THREE.Scene();
+  readonly camera = new THREE.PerspectiveCamera(72, 1, 0.05, 6000);
+  readonly input: Input;
+  readonly audio = new Audio();
+  private env: Environment;
+  private city: CityView;
+  private ships = new Map<string, ShipView>();
+  private crates = new Map<string, THREE.Object3D>();
+  private npcs: { root: THREE.Object3D; legs: THREE.Object3D[]; phase: number }[] = [];
+  private particles = new Particles();
+  private lampLights: THREE.PointLight[] = [];
+  private highlights = new Map<THREE.Object3D, THREE.Object3D[]>();
+  private highlightMat = new THREE.MeshBasicMaterial({ color: 0xffc070, transparent: true, opacity: 0.16, blending: THREE.AdditiveBlending, depthWrite: false });
+  private currentHighlight: THREE.Object3D | null = null;
+  private slotGhost: THREE.Mesh;
+  private shovel: THREE.Object3D;
+  private lastCarry = 0;
+  private lastEventTick = 0;
+  private lastHour = -1;
+  private bob = 0;
+  private ledgerTimer = 0;
+  private boardTimer = 0;
+  private time = 0;
+  private fadeEl = document.getElementById('fade')!;
+
+  constructor(private conn: GameConnection, canvas: HTMLCanvasElement) {
+    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.35;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.input = new Input(canvas);
+    this.env = new Environment(this.scene);
+    this.city = new CityView(conn.def);
+    this.scene.add(this.city.group, this.camera, this.particles.points);
+    for (let i = 0; i < 6; i++) {
+      const l = new THREE.PointLight(0xffb060, 0, 18, 1.5);
+      this.lampLights.push(l); this.scene.add(l);
+    }
+    this.slotGhost = new THREE.Mesh(new THREE.BoxGeometry(CRATE_SIZE, CRATE_SIZE, CRATE_SIZE), new THREE.MeshBasicMaterial({ color: 0xffd090, transparent: true, opacity: 0.12, depthWrite: false }));
+    this.slotGhost.visible = false;
+    this.scene.add(this.slotGhost);
+    this.shovel = makeShovel();
+    this.shovel.visible = false;
+    this.camera.add(this.shovel);
+    const me = conn.state.players[conn.playerId];
+    this.input.yaw = me.yaw;
+    this.lastCarry = me.carryYaw;
+    this.lastEventTick = conn.state.tick;
+    this.resize();
+    addEventListener('resize', () => this.resize());
+  }
+
+  private resize() {
+    this.renderer.setSize(innerWidth, innerHeight);
+    this.camera.aspect = innerWidth / innerHeight;
+    this.camera.updateProjectionMatrix();
+  }
+
+  frame(dt: number) {
+    this.time += dt;
+    const conn = this.conn;
+    const st = conn.state;
+    const me = st.players[conn.playerId];
+
+    // ----- entrées -> commandes -----
+    const inp = this.input;
+    if (me.carryYaw !== this.lastCarry) { inp.yaw += me.carryYaw - this.lastCarry; this.lastCarry = me.carryYaw; }
+    const input: PlayerInput = {
+      moveX: inp.axis('KeyA', 'KeyD'), moveZ: inp.axis('KeyS', 'KeyW'),
+      run: inp.keys.has('ShiftLeft') || inp.keys.has('ShiftRight'), jump: inp.keys.has('Space'),
+      yaw: inp.yaw, pitch: inp.pitch, adjust: inp.lmb ? 1 : inp.rmb ? -1 : 0,
+    };
+    if (!inp.locked) { input.moveX = input.moveZ = 0; input.adjust = 0; }
+    conn.send({ kind: 'input', playerId: me.id, input });
+    for (const p of inp.takePresses()) conn.send({ kind: 'use', playerId: me.id, dir: p === 'use-' ? -1 : 1 });
+    const wheel = inp.takeWheel();
+    if (wheel) conn.send({ kind: 'nudge', playerId: me.id, amount: wheel });
+
+    const alpha = conn.pump(dt);
+
+    // ----- dirigeables -----
+    for (const s of Object.values(st.ships)) {
+      let v = this.ships.get(s.id);
+      if (!v) {
+        v = new ShipView(s.id, s.name, s.id === me.shipId);
+        this.ships.set(s.id, v);
+        this.scene.add(v.group);
+      }
+      v.update(s, st, dt, this.shipPose(s, alpha));
+    }
+
+    // ----- caisses -----
+    for (const [id, obj] of this.crates) if (!st.crates[id]) { obj.removeFromParent(); this.crates.delete(id); }
+    for (const c of Object.values(st.crates)) {
+      let obj = this.crates.get(c.id);
+      if (!obj) { obj = crateMesh(c, conn.def); this.crates.set(c.id, obj); }
+      if (c.loc.kind === 'city') {
+        const loc = c.loc;
+        const pier = conn.def.cities.find((x) => x.id === loc.cityId)!.piers[loc.pier];
+        const p = pier.slots[loc.slot];
+        if (obj.parent !== this.scene) this.scene.add(obj);
+        obj.position.set(p.x, p.y, p.z); obj.rotation.set(0, pier.yaw, 0); obj.scale.setScalar(1);
+      } else if (c.loc.kind === 'ship') {
+        const v = this.ships.get(c.loc.shipId);
+        if (v && obj.parent !== v.group) v.group.add(obj);
+        const p = SHIP_CARGO_SLOTS[c.loc.slot];
+        obj.position.set(p.x, p.y, p.z); obj.rotation.set(0, 0, 0); obj.scale.setScalar(1);
+      } else if (c.loc.kind === 'held') {
+        const holder = st.players[c.loc.playerId];
+        if (holder?.id === me.id) {
+          if (obj.parent !== this.camera) this.camera.add(obj);
+          obj.position.set(0, -0.95, -0.95); obj.rotation.set(0.1, 0, 0); obj.scale.setScalar(0.8);
+        }
+      }
+    }
+
+    // ----- habitants -----
+    if (!this.npcs.length) {
+      for (const n of st.npcs) { const m = npcMesh(n); this.scene.add(m.root); this.npcs.push({ ...m, phase: Math.random() * 6 }); }
+    }
+    const camPos = this.camera.position;
+    st.npcs.forEach((n, i) => {
+      const v = this.npcs[i];
+      const pv = conn.prev.npcs[i] ?? n.pos;
+      const x = lerp(pv.x, n.pos.x, alpha), y = lerp(pv.y, n.pos.y, alpha), z = lerp(pv.z, n.pos.z, alpha);
+      v.root.visible = n.visible && Math.hypot(x - camPos.x, z - camPos.z) < 350;
+      v.root.position.set(x, y, z);
+      v.root.rotation.y = n.yaw;
+      v.phase += dt * n.speed * 4.5;
+      const sw = n.speed > 0 ? Math.sin(v.phase) * 0.5 : 0;
+      v.legs[0].rotation.x = sw; v.legs[1].rotation.x = -sw;
+    });
+
+    // ----- caméra -----
+    const pp = conn.prev.players[me.id] ?? me.pos;
+    const feet = new THREE.Vector3(lerp(pp.x, me.pos.x, alpha), lerp(pp.y, me.pos.y, alpha), lerp(pp.z, me.pos.z, alpha));
+    const moving = inp.locked && (input.moveX !== 0 || input.moveZ !== 0) && me.grounded && !me.sequence;
+    this.bob += dt * (moving ? (input.run ? 11 : 7.5) : 0);
+    const bobY = moving ? Math.sin(this.bob) * 0.04 : 0;
+    const eye = feet.clone().add(new THREE.Vector3(0, PLAYER_EYE + bobY, 0));
+    const look = new THREE.Quaternion().setFromEuler(new THREE.Euler(inp.pitch, inp.yaw, 0, 'YXZ'));
+    const ship = me.onShip ? st.ships[me.onShip] : null;
+    if (ship) {
+      const pose = this.shipPose(ship, alpha);
+      const full = new THREE.Quaternion().setFromEuler(new THREE.Euler(pose.pitch, pose.yaw, pose.roll, 'YXZ'));
+      const flat = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, pose.yaw, 0, 'YXZ'));
+      const tilt = full.multiply(flat.invert());
+      const origin = new THREE.Vector3(pose.x, pose.y, pose.z);
+      eye.sub(origin).applyQuaternion(tilt).add(origin);
+      look.premultiply(tilt);
+    }
+    this.camera.position.copy(eye);
+    this.camera.quaternion.copy(look);
+
+    // objet tenu
+    this.shovel.visible = me.held.kind === 'coal';
+    this.shovel.position.y = -0.42 + (moving ? Math.sin(this.bob * 0.5) * 0.015 : 0);
+
+    // ----- surbrillance de l'objet visé -----
+    this.updateHighlight(me.focus);
+
+    // ----- environnement -----
+    const night = this.env.night;
+    this.env.update(st.hours, camPos, st.wind, this.time);
+    this.city.update(st.hours, night);
+    this.updateLampLights(night);
+
+    // ----- particules -----
+    for (const s of Object.values(st.ships)) this.shipParticles(s, dt);
+    this.particles.update(dt, st.wind, 0.25 + 0.75 * (1 - night));
+
+    // ----- évènements sonores -----
+    for (const e of st.events) {
+      if (e.tick <= this.lastEventTick) continue;
+      const d = camPos.distanceTo(new THREE.Vector3(e.pos.x, e.pos.y, e.pos.z));
+      this.audio.event(e.kind, d);
+      if (e.kind === 'explosion') {
+        for (let i = 0; i < 60; i++) this.particles.emit(new THREE.Vector3(e.pos.x, e.pos.y, e.pos.z), new THREE.Vector3((Math.random() - 0.5) * 8, Math.random() * 6, (Math.random() - 0.5) * 8), { life: 4, size: 2, grow: 2, color: i % 3 ? 0x2a2622 : 0xff8a30, alpha: 0.8, spread: 2 });
+      }
+    }
+    this.lastEventTick = st.tick;
+    const hour = Math.floor(st.hours);
+    if (this.lastHour >= 0 && hour !== this.lastHour) {
+      const clockCity = conn.def.cities.find((c) => c.hasClock);
+      if (clockCity) {
+        const d = Math.hypot(clockCity.center.x - camPos.x, clockCity.center.z - camPos.z);
+        if (d < 600) this.audio.bells(hour % 12 || 12, d * 0.3);
+      }
+    }
+    this.lastHour = hour;
+
+    // ----- ambiance sonore -----
+    const myShip = st.ships[me.shipId];
+    if (myShip) {
+      const w = (p: { x: number; y: number; z: number }) => camPos.distanceTo(new THREE.Vector3().copy(localToWorld(p, myShip.pos, myShip.yaw) as THREE.Vector3Like));
+      const furnace = SHIP_CONTROLS.find((c) => c.kind === 'furnace')!.pos;
+      this.audio.update(dt, {
+        airspeed: me.onShip ? myShip.airspeed : 0,
+        altitudeWind: Math.max(0, (camPos.y - FOG_TOP) / 40) + Math.hypot(st.wind.x, st.wind.z) * 0.5,
+        fireK: myShip.fire.lit ? Math.min(1, myShip.fire.temp / 1100) : 0,
+        doorOpen: myShip.controls.doorOpen, distFurnace: w(furnace),
+        safety: myShip.boiler.safetyOpen, distBoiler: w({ x: 0, y: 2.5, z: 9.5 }),
+        whistle: myShip.controls.whistle > 0 && myShip.boiler.pressure > 0.5,
+        rpm: myShip.engine.rpm, distEngine: w({ x: 0, y: 1, z: 11 }),
+        inFog: camPos.y < FOG_TOP, walking: moving, running: input.run,
+        shipMotion: Math.abs(myShip.yawRate) * 20 + Math.abs(myShip.vel.y),
+      });
+    }
+
+    // ----- textes diégétiques -----
+    this.ledgerTimer -= dt;
+    if (this.ledgerTimer <= 0) { this.ledgerTimer = 0.5; this.updateLedger(); }
+    this.boardTimer -= dt;
+    if (this.boardTimer <= 0) { this.boardTimer = 2; this.updateBoards(); }
+
+    // fondu (yeux qui se ferment)
+    this.fadeEl.style.opacity = String(me.blackout);
+    this.fadeEl.style.transition = 'none';
+
+    this.renderer.render(this.scene, this.camera);
+  }
+
+  private shipPose(s: ShipState, alpha: number) {
+    const pv = this.conn.prev.ships[s.id];
+    if (!pv) return { x: s.pos.x, y: s.pos.y, z: s.pos.z, yaw: s.yaw, pitch: s.pitch, roll: s.roll };
+    return { x: lerp(pv.x, s.pos.x, alpha), y: lerp(pv.y, s.pos.y, alpha), z: lerp(pv.z, s.pos.z, alpha), yaw: lerpAngle(pv.yaw, s.yaw, alpha), pitch: lerp(pv.pitch, s.pitch, alpha), roll: lerp(pv.roll, s.roll, alpha) };
+  }
+
+  private shipParticles(s: ShipState, dt: number) {
+    const v = this.ships.get(s.id);
+    if (!v) return;
+    const camD = this.camera.position.distanceTo(v.group.position);
+    if (camD > 1500) return;
+    const world = (p: THREE.Vector3) => p.clone().applyMatrix4(v.group.matrixWorld);
+    const burn = s.isAI ? 0.5 : s.fire.lit ? Math.min(1, s.fire.temp / 1100) : 0;
+    if (Math.random() < burn * dt * 25) {
+      this.particles.emit(world(v.chimneyTop), new THREE.Vector3(0, 2.2, 0), { life: 7, size: 0.9, grow: 1.1, color: 0x2b2826, alpha: 0.55 * burn + 0.1, spread: 0.6 });
+    }
+    if (s.boiler.safetyOpen && Math.random() < dt * 40) {
+      this.particles.emit(world(v.safetyValve), new THREE.Vector3(0, 7, 0), { life: 1.6, size: 0.4, grow: 1.6, color: 0xf0f0f0, alpha: 0.5, spread: 1.2 });
+    }
+    if (s.controls.whistle > 0 && s.boiler.pressure > 0.5 && Math.random() < dt * 30) {
+      this.particles.emit(world(v.whistlePos), new THREE.Vector3(0, 4, 0), { life: 1.2, size: 0.25, grow: 1.2, color: 0xffffff, alpha: 0.45, spread: 0.6 });
+    }
+    if (s.controls.ventValve > 0.05 && Math.random() < dt * 20 * s.controls.ventValve) {
+      this.particles.emit(world(new THREE.Vector3(0, 18.4, 0)), new THREE.Vector3(0, 3, 0), { life: 2, size: 0.6, grow: 1.5, color: 0xd8e0c8, alpha: 0.25, spread: 0.8 });
+    }
+    if (s.controls.ballastValve > 0.05 && s.tanks.ballast > 0 && Math.random() < dt * 30 * s.controls.ballastValve) {
+      this.particles.emit(world(new THREE.Vector3(1.5, -1.8, -3)), new THREE.Vector3(0, -6, 0), { life: 1.5, size: 0.2, grow: 0.4, color: 0x9ab0b8, alpha: 0.5, spread: 0.4 });
+    }
+  }
+
+  private updateHighlight(focus: string | null) {
+    let obj: THREE.Object3D | null = null;
+    this.slotGhost.visible = false;
+    if (focus) {
+      const parts = focus.split(':');
+      if (parts[0] === 'ship') obj = this.ships.get(parts[1])?.controls.get(parts[2] as never) ?? null;
+      else if (parts[0] === 'crate') obj = this.crates.get(parts[1]) ?? null;
+      else if (parts[0] === 'pier') obj = this.city.interactables.get(focus) ?? null;
+      else if (parts[0] === 'slot') {
+        if (parts[1] === 'ship') {
+          const v = this.ships.get(parts[2]);
+          const p = SHIP_CARGO_SLOTS[Number(parts[3])];
+          if (v) { v.group.add(this.slotGhost); this.slotGhost.position.set(p.x, CRATE_SIZE / 2, p.z); this.slotGhost.rotation.set(0, 0, 0); this.slotGhost.visible = true; }
+        } else {
+          const city = this.conn.def.cities.find((c) => c.id === parts[2]);
+          const pier = city?.piers[Number(parts[3])];
+          const p = pier?.slots[Number(parts[4])];
+          if (p && pier) { this.scene.add(this.slotGhost); this.slotGhost.position.set(p.x, p.y + CRATE_SIZE / 2, p.z); this.slotGhost.rotation.set(0, pier.yaw, 0); this.slotGhost.visible = true; }
+        }
+      }
+    }
+    if (obj === this.currentHighlight) return;
+    if (this.currentHighlight) for (const h of this.highlights.get(this.currentHighlight) ?? []) h.visible = false;
+    this.currentHighlight = obj;
+    if (!obj) return;
+    let hl = this.highlights.get(obj);
+    if (!hl) {
+      hl = [];
+      const meshes: THREE.Mesh[] = [];
+      obj.traverse((o) => { if ((o as THREE.Mesh).isMesh) meshes.push(o as THREE.Mesh); });
+      for (const m of meshes) {
+        const h = new THREE.Mesh(m.geometry, this.highlightMat);
+        h.scale.setScalar(1.04);
+        h.renderOrder = 20;
+        m.add(h);
+        hl.push(h);
+      }
+      this.highlights.set(obj, hl);
+    }
+    for (const h of hl) h.visible = true;
+  }
+
+  private updateLampLights(night: number) {
+    const cam = this.camera.position;
+    const lamps = this.city.lampPositions
+      .map((p) => ({ p, d: p.distanceToSquared(cam) }))
+      .sort((a, b) => a.d - b.d)
+      .slice(0, this.lampLights.length);
+    this.lampLights.forEach((l, i) => {
+      const lamp = lamps[i];
+      if (!lamp || night < 0.35) { l.intensity = 0; return; }
+      l.position.copy(lamp.p);
+      l.intensity = 6 * Math.min(1, (night - 0.35) * 4);
+    });
+  }
+
+  private updateLedger() {
+    const st = this.conn.state;
+    const me = st.players[this.conn.playerId];
+    const view = this.ships.get(me.shipId);
+    const ship = st.ships[me.shipId];
+    if (!view?.ledger || !ship) return;
+    const cargo = ship.cargoSlots.filter(Boolean).map((id) => st.crates[id!]).filter(Boolean);
+    const lines = [
+      `Bourse : ${me.money} couronnes`,
+      `Charbon ${Math.round(ship.tanks.coal)} kg · Eau ${Math.round(ship.tanks.water)} kg · Gaz ${Math.round(ship.gas.tank)} m³`,
+      `Coque ${Math.round(ship.hull * 100)} % · Chaudière ${Math.round((1 - ship.boiler.damage) * 100)} %`,
+      'Cargaison :',
+      ...(cargo.length ? cargo.map((c) => `  ${c.cargo} → ${this.conn.def.cities.find((x) => x.id === c.to)?.name} (${c.reward} c.)`) : ['  (vide)']),
+      '',
+      ...me.log.slice(-6),
+    ];
+    const key = lines.join('|');
+    if (key === view.ledger.last) return;
+    view.ledger.last = key;
+    const g = view.ledger.ctx;
+    g.fillStyle = '#e8dcbc'; g.fillRect(0, 0, 512, 340);
+    g.strokeStyle = 'rgba(120,90,50,0.3)';
+    for (let y = 30; y < 340; y += 20) { g.beginPath(); g.moveTo(10, y); g.lineTo(502, y); g.stroke(); }
+    g.fillStyle = '#2a1608'; g.font = 'italic 15px Georgia'; g.textAlign = 'left';
+    lines.slice(0, 16).forEach((l, i) => g.fillText(l, 14, 24 + i * 20, 488));
+    view.ledger.tex.needsUpdate = true;
+  }
+
+  private updateBoards() {
+    const st = this.conn.state;
+    for (const b of this.city.boards) {
+      const city = this.conn.def.cities.find((c) => c.id === b.cityId)!;
+      const waiting = Object.values(st.crates).filter((c) => c.loc.kind === 'city' && c.loc.cityId === b.cityId && c.loc.pier === b.pier && c.deliveredAt === null && c.from === b.cityId);
+      const lines = [
+        `${city.name} — Affrètements`,
+        ...waiting.map((c) => `${c.cargo} → ${this.conn.def.cities.find((x) => x.id === c.to)?.name}  ${c.mass} kg  ${c.reward} c.`),
+        ...(waiting.length ? [] : ['Aucune caisse en attente.']),
+        '',
+        `Charbon : ${city.coalPrice.toFixed(2)} c./kg`,
+        'Gaz : 0,03 c./m³ — Eau : 0,004 c./kg',
+      ];
+      const key = lines.join('|');
+      if (key === b.last) continue;
+      b.last = key;
+      const g = b.ctx;
+      g.fillStyle = '#d9c9a0'; g.fillRect(0, 0, 512, 384);
+      g.fillStyle = '#24160a'; g.textAlign = 'left';
+      g.font = 'bold 26px Georgia'; g.fillText(lines[0], 18, 40, 476);
+      g.font = '19px Georgia';
+      lines.slice(1).forEach((l, i) => g.fillText(l, 18, 80 + i * 30, 476));
+      b.tex.needsUpdate = true;
+    }
+  }
+}
+
+function makeShovel(): THREE.Object3D {
+  const M = mats();
+  const g = new THREE.Group();
+  const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.9, 6), M.darkWood);
+  shaft.rotation.x = Math.PI / 2 - 0.35; shaft.position.set(0, 0.05, 0.25);
+  const blade = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.02, 0.3), M.iron);
+  blade.position.set(0, -0.1, -0.2);
+  g.add(shaft, blade);
+  for (let i = 0; i < 6; i++) {
+    const lump = new THREE.Mesh(new THREE.DodecahedronGeometry(0.05 + Math.random() * 0.03), M.coal);
+    lump.position.set((Math.random() - 0.5) * 0.18, -0.06, -0.2 + (Math.random() - 0.5) * 0.2);
+    g.add(lump);
+  }
+  g.position.set(0.32, -0.42, -0.55);
+  return g;
+}

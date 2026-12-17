@@ -1,0 +1,539 @@
+import { DT, FOG_TOP, GRAVITY, PLAYER_EYE, REACH, START_HOUR, DAY_LENGTH_S, WORLD_SEED } from '../constants';
+import { type Vec3, v3, clamp, localToWorld, worldToLocal, wrapAngle, vadd, vscale, vsub, vdot, rightOf } from '../math';
+import { Rng } from '../rng';
+import type { ClientCommand, PlayerInput } from '../protocol';
+import { emptyInput } from '../protocol';
+import type { CrateState, GameEvent, PlayerState, ShipState, WorldState } from './state';
+import { generateWorld, type WorldDef } from './worldGen';
+import { PhysicsWorld, initPhysics } from './physicsWorld';
+import { SHIP, SHIP_CARGO_SLOTS, SHIP_CONTROLS, CRATE_SIZE, type ShipControlDef } from './shipLayout';
+import { newShip, stepShipSystems, stepShipMotion, findBerth } from './airship';
+import { stepEconomy, cityById, GAS_PRICE, WATER_PRICE } from './economy';
+import { spawnNpcs, stepNpcs, spawnAiShips, stepAiShip } from './npc';
+
+const SHOVEL_KG = 3;
+
+/** Cible d'interaction résolue. */
+type Target =
+  | { kind: 'control'; ship: ShipState; def: ShipControlDef }
+  | { kind: 'crate'; crate: CrateState }
+  | { kind: 'shipSlot'; ship: ShipState; slot: number }
+  | { kind: 'citySlot'; cityId: string; pier: number; slot: number }
+  | { kind: 'facility'; cityId: string; pier: number; what: 'coal' | 'water' | 'gas' | 'board' };
+
+/**
+ * Simulation autoritaire. Elle ne dépend d'aucun rendu : elle peut tourner
+ * dans le client (solo) ou dans un processus serveur Node (multijoueur).
+ */
+export class Simulation {
+  readonly def: WorldDef;
+  readonly state: WorldState;
+  private phys: PhysicsWorld;
+  private rng: Rng;
+  private inputs = new Map<string, PlayerInput>();
+  private crateSig = new Map<string, string>();
+  private focusCache = new Map<string, Target | null>();
+
+  static async create(seed = WORLD_SEED): Promise<Simulation> {
+    await initPhysics();
+    return new Simulation(seed);
+  }
+
+  private constructor(seed: number) {
+    this.def = generateWorld(seed);
+    this.rng = new Rng(seed ^ 0x9e3779b9);
+    this.phys = new PhysicsWorld(this.def);
+    this.state = { tick: 0, hours: START_HOUR, wind: v3(2, 0, 1), ships: {}, players: {}, crates: {}, npcs: [], events: [], nextId: 1 };
+    spawnNpcs(this.state, this.def, this.rng);
+    spawnAiShips(this.state, this.def);
+    for (const s of Object.values(this.state.ships)) this.phys.addShip(s.id, s.pos, s.yaw);
+    // marchandises initiales
+    for (let i = 0; i < 40; i++) { this.state.tick = i * 120; stepEconomy(this.state, this.def, this.rng); }
+    this.state.tick = 0;
+  }
+
+  /* ----------------------------- commandes ----------------------------- */
+
+  handle(cmd: ClientCommand) {
+    switch (cmd.kind) {
+      case 'join': this.addPlayer(cmd.playerId, cmd.name); break;
+      case 'input': this.inputs.set(cmd.playerId, cmd.input); break;
+      case 'use': this.use(cmd.playerId, cmd.dir); break;
+      case 'nudge': this.nudge(cmd.playerId, cmd.amount); break;
+    }
+  }
+
+  private addPlayer(id: string, name: string) {
+    if (this.state.players[id]) return;
+    const city = this.def.cities[0];
+    const pierIdx = 0;
+    const pier = city.piers[pierIdx];
+    const shipId = `ship-${id}`;
+    const ship = newShip(shipId, 'L\'Albatros', pier.berth.pos, pier.berth.yaw, false);
+    ship.moored = { cityId: city.id, pier: pierIdx, yaw: pier.berth.yaw };
+    this.state.ships[shipId] = ship;
+    this.phys.addShip(shipId, ship.pos, ship.yaw);
+    const feet = localToWorld(v3(0, 0.05, -7.3), ship.pos, ship.yaw);
+    const p: PlayerState = {
+      id, name, pos: feet, velY: 0, yaw: ship.yaw, pitch: 0, carryYaw: 0, grounded: true, onShip: shipId, shipId,
+      held: { kind: 'none' }, money: 60, lastCity: city.id, focus: null, blackout: 1, choke: 0,
+      sequence: { kind: 'wake', t: 0, reason: '' }, log: [],
+    };
+    this.state.players[id] = p;
+    this.phys.addPlayer(id, feet);
+    this.log(p, `Réveil à bord de l'Albatros, amarré à ${city.name}.`);
+    this.log(p, `Bourse : ${p.money} couronnes.`);
+  }
+
+  /* ------------------------------- tick -------------------------------- */
+
+  step() {
+    const w = this.state;
+    w.tick++;
+    w.hours += (DT * 24) / DAY_LENGTH_S;
+    const t = w.tick * DT;
+    const windA = Math.sin(t * 0.004) * 2 + Math.sin(t * 0.0017) * 1.3;
+    const windM = 2.5 + 2 * Math.sin(t * 0.006 + 1) + Math.sin(t * 0.031) * 0.6;
+    w.wind = v3(Math.cos(windA) * windM, 0, Math.sin(windA) * windM);
+    w.events = w.events.filter((e) => w.tick - e.tick < 120);
+
+    // dirigeables : mémoriser la pose précédente pour transporter les passagers
+    const prev = new Map<string, { pos: Vec3; yaw: number }>();
+    for (const s of Object.values(w.ships)) prev.set(s.id, { pos: { ...s.pos }, yaw: s.yaw });
+
+    for (const s of Object.values(w.ships)) {
+      if (s.ai) { stepAiShip(s, w, this.def, this.rng); continue; }
+      const passengers = Object.values(w.players).filter((p) => p.onShip === s.id).length * 80
+        + Object.values(w.players).filter((p) => p.onShip === s.id && p.held.kind === 'crate').reduce((m, p) => m + (p.held.kind === 'crate' ? w.crates[p.held.crateId]?.mass ?? 0 : 0), 0);
+      const ctx = { world: w, def: this.def, passengers, emit: (k: GameEvent['kind'], pos: Vec3) => this.emit(k, pos) };
+      stepShipSystems(s, ctx);
+      stepShipMotion(s, ctx);
+      if (s.boiler.damage >= 1) this.explode(s);
+    }
+    for (const s of Object.values(w.ships)) this.phys.setShipPose(s.id, s.pos, s.yaw);
+    this.syncCrates();
+    this.phys.step();
+
+    for (const p of Object.values(w.players)) this.stepPlayer(p, prev);
+    stepEconomy(w, this.def, this.rng);
+    stepNpcs(w, this.def, this.rng);
+    // caisses livrées : les dockers les emportent
+    for (const c of Object.values(w.crates)) {
+      if (c.deliveredAt !== null && w.tick - c.deliveredAt > 60 * 8) { c.loc = { kind: 'gone' }; delete w.crates[c.id]; }
+    }
+  }
+
+  private stepPlayer(p: PlayerState, prev: Map<string, { pos: Vec3; yaw: number }>) {
+    const input = this.inputs.get(p.id) ?? emptyInput();
+    p.yaw = input.yaw; p.pitch = input.pitch;
+
+    // transport par le pont du dirigeable
+    if (p.onShip) {
+      const s = this.state.ships[p.onShip];
+      const pv = prev.get(p.onShip);
+      if (s && pv) {
+        const local = worldToLocal(p.pos, pv.pos, pv.yaw);
+        p.pos = localToWorld(local, s.pos, s.yaw);
+        const dy = wrapAngle(s.yaw - pv.yaw);
+        p.yaw += dy;
+        p.carryYaw += dy;
+      }
+    }
+
+    if (p.sequence) { this.stepSequence(p); return; }
+
+    // déplacement
+    const speed = (input.run ? 5.2 : 2.8) * (p.held.kind === 'crate' ? 0.6 : 1);
+    const mx = clamp(input.moveX, -1, 1), mz = clamp(input.moveZ, -1, 1);
+    const len = Math.hypot(mx, mz) || 1;
+    const fwd = v3(-Math.sin(p.yaw), 0, -Math.cos(p.yaw));
+    const right = rightOf(p.yaw);
+    const h = vscale(vadd(vscale(right, mx / len), vscale(fwd, mz / len)), speed * DT * (mx || mz ? 1 : 0));
+    p.velY -= GRAVITY * DT;
+    if (p.grounded && input.jump && p.held.kind !== 'crate') p.velY = 4.2;
+    const res = this.phys.movePlayer(p.id, p.pos, v3(h.x, p.velY * DT, h.z));
+    p.pos = res.feet;
+    p.grounded = res.grounded;
+    if (p.grounded && p.velY < 0) p.velY = -0.5;
+    if (res.blockedUp && p.velY > 0) p.velY = 0;
+
+    const g = this.phys.groundOwner(p.id, p.pos);
+    if (g) p.onShip = g.kind === 'ship' ? g.id : g.kind === 'crate' ? this.crateShip(g.id) : null;
+    else if (p.grounded) p.onShip = null;
+
+    // brume toxique
+    const eye = p.pos.y + PLAYER_EYE;
+    if (eye < FOG_TOP) {
+      p.choke += DT;
+      if (Math.floor((p.choke - DT) * 1.5) !== Math.floor(p.choke * 1.5)) this.emit('cough', p.pos);
+      p.blackout = clamp(p.choke / 5, 0, 1);
+      if (p.choke > 5 || p.pos.y < FOG_TOP - 40) this.startRespawn(p, 'La brume vous a emporté. Des aéronautes vous ont repêché.');
+    } else {
+      p.choke = Math.max(0, p.choke - DT * 2);
+      p.blackout = clamp(p.choke / 5, 0, 1);
+    }
+
+    // focus & commandes continues
+    const target = this.findTarget(p);
+    this.focusCache.set(p.id, target);
+    p.focus = target ? targetId(target) : null;
+    if (target?.kind === 'control' && target.def.continuous && input.adjust) {
+      const cdef = target.def.continuous;
+      const c = target.ship.controls;
+      const before = c[cdef.key];
+      c[cdef.key] = clamp(before + input.adjust * cdef.rate * DT, cdef.min, cdef.max);
+      if (Math.floor(before * 8) !== Math.floor(c[cdef.key] * 8)) this.emit('valve', target.ship.pos);
+    }
+  }
+
+  private crateShip(crateId: string): string | null {
+    const c = this.state.crates[crateId];
+    return c?.loc.kind === 'ship' ? c.loc.shipId : null;
+  }
+
+  /* --------------------------- interactions ---------------------------- */
+
+  private findTarget(p: PlayerState): Target | null {
+    const eye = v3(p.pos.x, p.pos.y + PLAYER_EYE, p.pos.z);
+    const cp = Math.cos(p.pitch);
+    const dir = v3(-Math.sin(p.yaw) * cp, Math.sin(p.pitch), -Math.cos(p.yaw) * cp);
+    let best: { t: number; target: Target; r: number } | null = null;
+    const consider = (pos: Vec3, r: number, target: Target) => {
+      const oc = vsub(pos, eye);
+      const t = vdot(oc, dir);
+      if (t < 0 || t > REACH + r) return;
+      const d2 = vdot(oc, oc) - t * t;
+      if (d2 > r * r) return;
+      if (!best || t < best.t) best = { t, target, r };
+    };
+    const w = this.state;
+    for (const s of Object.values(w.ships)) {
+      if (Math.hypot(s.pos.x - eye.x, s.pos.z - eye.z) > 30) continue;
+      for (const d of SHIP_CONTROLS) consider(localToWorld(d.pos, s.pos, s.yaw), d.radius, { kind: 'control', ship: s, def: d });
+      if (p.held.kind === 'crate') {
+        SHIP_CARGO_SLOTS.forEach((sl, i) => { if (!s.cargoSlots[i]) consider(localToWorld(v3(sl.x, 0.3, sl.z), s.pos, s.yaw), 0.6, { kind: 'shipSlot', ship: s, slot: i }); });
+      }
+    }
+    for (const c of Object.values(w.crates)) {
+      if (c.loc.kind === 'held' || c.loc.kind === 'gone' || c.deliveredAt !== null) continue;
+      const pos = this.cratePos(c);
+      if (pos) consider(v3(pos.x, pos.y + CRATE_SIZE / 2, pos.z), CRATE_SIZE * 0.62, { kind: 'crate', crate: c });
+    }
+    for (const city of this.def.cities) {
+      if (Math.hypot(city.center.x - eye.x, city.center.z - eye.z) > city.half + 60) continue;
+      city.piers.forEach((pier, pi) => {
+        consider(pier.coalChute, 0.45, { kind: 'facility', cityId: city.id, pier: pi, what: 'coal' });
+        consider(pier.waterPipe, 0.4, { kind: 'facility', cityId: city.id, pier: pi, what: 'water' });
+        consider(pier.gasPump, 0.4, { kind: 'facility', cityId: city.id, pier: pi, what: 'gas' });
+        consider(pier.board, 0.6, { kind: 'facility', cityId: city.id, pier: pi, what: 'board' });
+        if (p.held.kind === 'crate') {
+          pier.slots.forEach((sl, si) => {
+            const occupied = Object.values(w.crates).some((c) => c.loc.kind === 'city' && c.loc.cityId === city.id && c.loc.pier === pi && c.loc.slot === si);
+            if (!occupied) consider(v3(sl.x, sl.y + 0.3, sl.z), 0.6, { kind: 'citySlot', cityId: city.id, pier: pi, slot: si });
+          });
+        }
+      });
+    }
+    if (!best) return null;
+    const b = best as { t: number; target: Target; r: number };
+    const hit = this.phys.rayDistance(p.id, eye, dir, b.t + 0.1);
+    if (hit.dist < b.t - b.r - 0.15) {
+      const own = b.target.kind === 'crate' && hit.owner?.kind === 'crate' && hit.owner.id === b.target.crate.id;
+      if (!own) return null;
+    }
+    return b.target;
+  }
+
+  cratePos(c: CrateState): Vec3 | null {
+    if (c.loc.kind === 'city') {
+      const loc = c.loc;
+      const city = this.def.cities.find((x) => x.id === loc.cityId);
+      return city ? { ...city.piers[loc.pier].slots[loc.slot] } : null;
+    }
+    if (c.loc.kind === 'ship') {
+      const s = this.state.ships[c.loc.shipId];
+      return s ? localToWorld(SHIP_CARGO_SLOTS[c.loc.slot], s.pos, s.yaw) : null;
+    }
+    return null;
+  }
+
+  private use(playerId: string, dir: 1 | -1) {
+    const p = this.state.players[playerId];
+    if (!p || p.sequence) return;
+    const t = this.findTarget(p);
+    if (!t) {
+      // lâcher une pelletée dans le vide
+      if (p.held.kind === 'coal') { p.held = { kind: 'none' }; this.emit('shovel', p.pos); }
+      return;
+    }
+    switch (t.kind) {
+      case 'control': return this.useControl(p, t.ship, t.def, dir);
+      case 'crate': {
+        if (p.held.kind !== 'none') return;
+        const c = t.crate;
+        if (c.loc.kind === 'ship') this.state.ships[c.loc.shipId].cargoSlots[c.loc.slot] = null;
+        c.loc = { kind: 'held', playerId: p.id };
+        p.held = { kind: 'crate', crateId: c.id };
+        this.emit('crateUp', p.pos);
+        return;
+      }
+      case 'shipSlot': {
+        if (p.held.kind !== 'crate') return;
+        const c = this.state.crates[p.held.crateId];
+        c.loc = { kind: 'ship', shipId: t.ship.id, slot: t.slot };
+        t.ship.cargoSlots[t.slot] = c.id;
+        p.held = { kind: 'none' };
+        this.emit('crateDown', p.pos);
+        return;
+      }
+      case 'citySlot': {
+        if (p.held.kind !== 'crate') return;
+        const c = this.state.crates[p.held.crateId];
+        c.loc = { kind: 'city', cityId: t.cityId, pier: t.pier, slot: t.slot };
+        p.held = { kind: 'none' };
+        this.emit('crateDown', p.pos);
+        if (c.to === t.cityId && c.deliveredAt === null) {
+          c.deliveredAt = this.state.tick;
+          p.money += c.reward;
+          this.emit('coin', p.pos);
+          this.log(p, `Livré : ${c.cargo} à ${cityById(this.def, t.cityId).name}, +${c.reward} c.`);
+        }
+        return;
+      }
+      case 'facility': return this.useFacility(p, t);
+    }
+  }
+
+  private useControl(p: PlayerState, s: ShipState, d: ShipControlDef, dir: 1 | -1) {
+    const c = s.controls;
+    if (s.ai) return;
+    switch (d.kind) {
+      case 'reverser':
+        c.reverser = clamp(c.reverser + dir, -1, 1) as -1 | 0 | 1;
+        this.emit('clank', s.pos);
+        break;
+      case 'mooring':
+        if (s.moored) {
+          s.moored = null;
+          this.emit('unmoor', s.pos);
+          this.log(p, 'Amarres larguées.');
+        } else {
+          const b = findBerth(this.def, s, this.state);
+          if (b) {
+            s.moored = b;
+            p.lastCity = b.cityId;
+            this.emit('moor', s.pos);
+            this.log(p, `Amarré à ${cityById(this.def, b.cityId).name}.`);
+          } else this.emit('clank', s.pos);
+        }
+        break;
+      case 'whistle': c.whistle = 1.4; break;
+      case 'lantern': c.lantern = !c.lantern; this.emit('clank', s.pos); break;
+      case 'bunk':
+        if (!s.moored) { this.log(p, 'Impossible de dormir sans être amarré.'); break; }
+        p.sequence = { kind: 'sleep', t: 0, reason: '' };
+        break;
+      case 'furnace':
+        if (p.held.kind === 'coal') {
+          s.fire.coal += p.held.kg;
+          p.held = { kind: 'none' };
+          this.emit('coalIn', localToWorld(d.pos, s.pos, s.yaw));
+        } else if (!s.fire.lit && s.fire.coal > 0) {
+          s.fire.lit = true;
+          s.fire.temp = Math.max(s.fire.temp, 260);
+          this.emit('ignite', localToWorld(d.pos, s.pos, s.yaw));
+        } else {
+          c.doorOpen = !c.doorOpen;
+          this.emit('clank', localToWorld(d.pos, s.pos, s.yaw));
+        }
+        break;
+      case 'coalBunker':
+        if (p.held.kind === 'none' && s.tanks.coal >= 0.5) {
+          const kg = Math.min(SHOVEL_KG, s.tanks.coal);
+          s.tanks.coal -= kg;
+          p.held = { kind: 'coal', kg };
+          this.emit('shovel', localToWorld(d.pos, s.pos, s.yaw));
+        }
+        break;
+      default:
+        break;
+    }
+  }
+
+  private useFacility(p: PlayerState, t: Extract<Target, { kind: 'facility' }>) {
+    if (t.what === 'board') return;
+    const ship = this.state.ships[p.shipId];
+    const city = cityById(this.def, t.cityId);
+    const pier = city.piers[t.pier];
+    if (!ship?.moored || ship.moored.cityId !== t.cityId || ship.moored.pier !== t.pier) {
+      this.emit('clank', t.what === 'coal' ? pier.coalChute : t.what === 'water' ? pier.waterPipe : pier.gasPump);
+      return;
+    }
+    if (t.what === 'coal') {
+      const kg = Math.min(SHIP.caps.coal - ship.tanks.coal, Math.floor(p.money / city.coalPrice));
+      if (kg < 1) return;
+      const cost = Math.ceil(kg * city.coalPrice);
+      ship.tanks.coal += kg; p.money -= cost;
+      this.emit('fill', pier.coalChute);
+      this.log(p, `Charbon : +${Math.round(kg)} kg, -${cost} c.`);
+    } else if (t.what === 'water') {
+      const kg = Math.max(0, SHIP.caps.water - ship.tanks.water) + Math.max(0, SHIP.caps.ballast - ship.tanks.ballast);
+      const cost = Math.ceil(kg * WATER_PRICE);
+      if (kg < 1 || cost > p.money) return;
+      ship.tanks.water = SHIP.caps.water; ship.tanks.ballast = SHIP.caps.ballast; p.money -= cost;
+      this.emit('fill', pier.waterPipe);
+      this.log(p, `Eau et lest remplis, -${cost} c.`);
+    } else {
+      const m3 = Math.min(SHIP.caps.tank - ship.gas.tank, Math.floor(p.money / GAS_PRICE));
+      if (m3 < 1) return;
+      const cost = Math.ceil(m3 * GAS_PRICE);
+      ship.gas.tank += m3; p.money -= cost;
+      this.emit('fill', pier.gasPump);
+      this.log(p, `Gaz : +${Math.round(m3)} m³, -${cost} c.`);
+    }
+  }
+
+  private nudge(playerId: string, amount: number) {
+    const p = this.state.players[playerId];
+    if (!p || p.sequence) return;
+    const t = this.focusCache.get(playerId);
+    if (t?.kind === 'control') {
+      if (t.def.continuous) {
+        const k = t.def.continuous.key;
+        t.ship.controls[k] = clamp(t.ship.controls[k] + amount * 0.05 * (t.def.continuous.max - t.def.continuous.min) / 2, t.def.continuous.min, t.def.continuous.max);
+        this.emit('valve', t.ship.pos);
+      } else if (t.def.kind === 'reverser') this.useControl(p, t.ship, t.def, amount > 0 ? 1 : -1);
+    }
+  }
+
+  /* --------------------------- séquences ------------------------------- */
+
+  private stepSequence(p: PlayerState) {
+    const seq = p.sequence!;
+    seq.t += DT;
+    if (seq.kind === 'wake') {
+      p.blackout = clamp(1 - (seq.t - 0.5) / 2, 0, 1);
+      if (seq.t > 2.5) { p.sequence = null; p.blackout = 0; }
+      return;
+    }
+    if (seq.kind === 'sleep') {
+      if (seq.t < 1.5) { p.blackout = clamp(seq.t / 1.2, 0, 1); return; }
+      if (seq.t - DT < 1.5) this.skipTime(p);
+      p.blackout = clamp(1 - (seq.t - 2.5) / 1.5, 0, 1);
+      if (seq.t > 4) { p.sequence = null; p.blackout = 0; }
+      return;
+    }
+    // respawn
+    if (seq.t < 1.5) { p.blackout = clamp(seq.t / 1.2, 0, 1); return; }
+    if (seq.t - DT < 1.5) this.respawn(p, seq.reason);
+    p.blackout = clamp(1 - (seq.t - 3) / 1.5, 0, 1);
+    if (seq.t > 4.5) { p.sequence = null; p.blackout = 0; }
+  }
+
+  private skipTime(p: PlayerState) {
+    const h = this.state.hours % 24;
+    const add = h >= 18 || h < 5 ? (h >= 18 ? 30 - h : 6 - h) : 3;
+    this.state.hours += add;
+    const s = this.state.ships[p.shipId];
+    if (s) {
+      s.fire.coal = Math.max(0, s.fire.coal - add * 4);
+      if (add > 2) { s.fire.lit = s.fire.coal > 0 && add < 4; s.fire.temp = s.fire.lit ? 300 : 30; }
+      s.boiler.temp = Math.max(35, s.boiler.temp - add * 18);
+      s.controls.whistle = 0;
+    }
+    for (let i = 0; i < Math.min(80, add * 15); i++) { this.state.tick += 120; stepEconomy(this.state, this.def, this.rng); }
+    this.log(p, add >= 5 ? 'Une nuit de sommeil.' : `Une sieste de ${Math.round(add)} h.`);
+  }
+
+  private startRespawn(p: PlayerState, reason: string) {
+    if (p.sequence) return;
+    p.sequence = { kind: 'respawn', t: 0, reason };
+  }
+
+  private respawn(p: PlayerState, reason: string) {
+    const s = this.state.ships[p.shipId];
+    const city = cityById(this.def, p.lastCity);
+    if (p.held.kind === 'crate') {
+      const c = this.state.crates[p.held.crateId];
+      if (c) delete this.state.crates[c.id];
+    }
+    p.held = { kind: 'none' };
+    let pierIdx = 0;
+    const taken = (i: number) => Object.values(this.state.ships).some((o) => o !== s && o.moored?.cityId === city.id && o.moored.pier === i);
+    if (taken(0)) pierIdx = 1;
+    const pier = city.piers[pierIdx];
+    if (s && !(s.moored?.cityId === city.id)) {
+      s.pos = { ...pier.berth.pos }; s.yaw = pier.berth.yaw; s.vel = v3(); s.yawRate = 0;
+      s.moored = { cityId: city.id, pier: pierIdx, yaw: pier.berth.yaw };
+      s.hull = Math.max(s.hull, 0.5);
+      s.gas.envelope = Math.max(s.gas.envelope, 11000);
+      const fee = Math.min(p.money, 25);
+      p.money -= fee;
+      this.log(p, `Remorqué jusqu'à ${city.name}, -${fee} c.`);
+    }
+    if (s) {
+      s.boiler.damage = 0;
+      s.controls.throttle = 0; s.controls.reverser = 0;
+      this.phys.setShipPose(s.id, s.pos, s.yaw);
+      p.pos = localToWorld(v3(0, 0.05, -7.3), s.pos, s.yaw);
+      p.yaw = s.yaw;
+      p.onShip = s.id;
+    }
+    p.velY = 0; p.choke = 0;
+    this.phys.teleportPlayer(p.id, p.pos);
+    this.log(p, reason);
+  }
+
+  private explode(s: ShipState) {
+    this.emit('explosion', localToWorld(v3(0, 1.2, 8), s.pos, s.yaw));
+    s.boiler.damage = 0;
+    s.boiler.water = 0; s.boiler.temp = 40;
+    s.fire.coal = 0; s.fire.lit = false; s.fire.temp = 40;
+    s.hull = Math.max(0, s.hull - 0.4);
+    for (const p of Object.values(this.state.players)) {
+      if (p.onShip === s.id) this.startRespawn(p, 'La chaudière a explosé. Vous vous réveillez couvert de suie.');
+    }
+  }
+
+  /* ----------------------------- utilitaires ---------------------------- */
+
+  private syncCrates() {
+    const seen = new Set<string>();
+    for (const c of Object.values(this.state.crates)) {
+      seen.add(c.id);
+      const sig = c.loc.kind === 'city' ? `c:${c.loc.cityId}:${c.loc.pier}:${c.loc.slot}` : c.loc.kind === 'ship' ? `s:${c.loc.shipId}:${c.loc.slot}` : c.loc.kind;
+      if (this.crateSig.get(c.id) === sig) continue;
+      this.crateSig.set(c.id, sig);
+      if (c.loc.kind === 'city') {
+        const loc = c.loc;
+        const pier = cityById(this.def, loc.cityId).piers[loc.pier];
+        this.phys.setCrate(c.id, { world: pier.slots[loc.slot], yaw: pier.yaw });
+      } else if (c.loc.kind === 'ship') {
+        this.phys.setCrate(c.id, { shipId: c.loc.shipId, local: SHIP_CARGO_SLOTS[c.loc.slot] });
+      } else this.phys.setCrate(c.id, null);
+    }
+    for (const id of [...this.crateSig.keys()]) if (!seen.has(id)) { this.phys.setCrate(id, null); this.crateSig.delete(id); }
+  }
+
+  private emit(kind: GameEvent['kind'], pos: Vec3) {
+    this.state.events.push({ kind, pos: { ...pos }, tick: this.state.tick });
+  }
+
+  private log(p: PlayerState, msg: string) {
+    const h = this.state.hours % 24;
+    const day = Math.floor(this.state.hours / 24) + 1;
+    const hh = String(Math.floor(h)).padStart(2, '0'), mm = String(Math.floor((h % 1) * 60)).padStart(2, '0');
+    p.log.push(`J${day} ${hh}h${mm} — ${msg}`);
+    if (p.log.length > 14) p.log.shift();
+  }
+}
+
+export function targetId(t: Target): string {
+  switch (t.kind) {
+    case 'control': return `ship:${t.ship.id}:${t.def.kind}`;
+    case 'crate': return `crate:${t.crate.id}`;
+    case 'shipSlot': return `slot:ship:${t.ship.id}:${t.slot}`;
+    case 'citySlot': return `slot:city:${t.cityId}:${t.pier}:${t.slot}`;
+    case 'facility': return `pier:${t.cityId}:${t.pier}:${t.what}`;
+  }
+}

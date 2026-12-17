@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="UTF-8" />
+  <title>Aéronautes de la Brume</title>
+  <style>
+    html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+    canvas { display: block; }
+    #title {
+      position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      background: radial-gradient(ellipse at center, #2a2620 0%, #0b0a08 80%);
+      color: #d9b46a; font-family: Georgia, 'Times New Roman', serif; cursor: pointer; user-select: none;
+      transition: opacity 0.6s; z-index: 10;
+    }
+    #title h1 { font-size: 54px; letter-spacing: 4px; margin: 0 0 12px; font-weight: normal; }
+    #title p { color: #9c8a66; font-style: italic; margin: 4px; }
+    #title.hidden { opacity: 0; pointer-events: none; }
+    #fade { position: fixed; inset: 0; background: #000; opacity: 0; pointer-events: none; transition: opacity 1.2s; }
+  </style>
+</head>
+<body>
+  <div id="title">
+    <h1>Aéronautes de la Brume</h1>
+    <p>Cliquez pour embarquer</p>
+    <p id="loading" style="font-size: 12px; margin-top: 30px">Chargement…</p>
+  </div>
+  <div id="fade"></div>
+  <script type="module" src="/src/client/main.ts"></script>
+</body>
+</html>

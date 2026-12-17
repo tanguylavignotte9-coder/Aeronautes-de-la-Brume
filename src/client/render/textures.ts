@@ -1,0 +1,244 @@
+import * as THREE from 'three';
+import { Rng } from '../../shared/rng';
+
+/** Textures procédurales (aucun fichier externe). */
+function canvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  return [c, c.getContext('2d')!];
+}
+
+function tex(c: HTMLCanvasElement, repeat = true, srgb = true): THREE.CanvasTexture {
+  const t = new THREE.CanvasTexture(c);
+  if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+
+export function planksTexture(base = '#7a5a3c'): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 256);
+  const rng = new Rng(11);
+  g.fillStyle = base; g.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 32) {
+    for (let x = (y / 32) % 2 ? -64 : 0; x < 256; x += 128) {
+      const l = rng.range(-18, 18);
+      g.fillStyle = `rgba(${l > 0 ? 255 : 0},${l > 0 ? 220 : 0},${l > 0 ? 180 : 0},${Math.abs(l) / 120})`;
+      g.fillRect(x, y, 128, 32);
+      g.strokeStyle = 'rgba(20,10,5,0.7)'; g.lineWidth = 2; g.strokeRect(x, y, 128, 32);
+      for (let k = 0; k < 6; k++) {
+        g.strokeStyle = `rgba(30,15,8,${rng.range(0.05, 0.2)})`; g.lineWidth = 1;
+        g.beginPath(); const yy = y + rng.range(3, 29); g.moveTo(x, yy); g.bezierCurveTo(x + 40, yy + rng.range(-3, 3), x + 80, yy + rng.range(-3, 3), x + 128, yy); g.stroke();
+      }
+      g.fillStyle = 'rgba(20,20,20,0.8)';
+      g.fillRect(x + 4, y + 14, 3, 3); g.fillRect(x + 121, y + 14, 3, 3);
+    }
+  }
+  return tex(c);
+}
+
+export function brickTexture(base = '#6b3a2c'): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 256);
+  const rng = new Rng(5);
+  g.fillStyle = '#3a2b25'; g.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 16) for (let x = (y / 16) % 2 ? -16 : 0; x < 256; x += 32) {
+    const l = rng.range(-20, 20);
+    g.fillStyle = shade(base, l);
+    g.fillRect(x + 1, y + 1, 30, 14);
+  }
+  grime(g, rng, 256, 256, 0.25);
+  return tex(c);
+}
+
+export function metalTexture(base: string, seed = 3, rust = 0.3): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 256);
+  const rng = new Rng(seed);
+  g.fillStyle = base; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 400; i++) {
+    g.fillStyle = `rgba(${rng.chance(rust) ? '110,50,20' : '0,0,0'},${rng.range(0.03, 0.12)})`;
+    const r = rng.range(2, 18);
+    g.beginPath(); g.arc(rng.range(0, 256), rng.range(0, 256), r, 0, Math.PI * 2); g.fill();
+  }
+  // rivets
+  g.fillStyle = 'rgba(0,0,0,0.35)';
+  for (let x = 8; x < 256; x += 32) { g.fillRect(x, 6, 4, 4); g.fillRect(x, 246, 4, 4); }
+  return tex(c);
+}
+
+export function envelopeTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(512, 256);
+  const rng = new Rng(9);
+  g.fillStyle = '#a39276'; g.fillRect(0, 0, 512, 256);
+  for (let x = 0; x < 512; x += 32) {
+    g.fillStyle = shade('#a39276', rng.range(-14, 10)); g.fillRect(x, 0, 32, 256);
+    g.fillStyle = 'rgba(60,45,30,0.5)'; g.fillRect(x, 0, 2, 256);
+  }
+  for (let y = 0; y < 256; y += 64) { g.fillStyle = 'rgba(60,45,30,0.4)'; g.fillRect(0, y, 512, 2); }
+  for (let i = 0; i < 30; i++) {
+    g.fillStyle = shade('#8b7a5e', rng.range(-15, 5));
+    g.fillRect(rng.range(0, 480), rng.range(0, 230), rng.range(12, 30), rng.range(10, 24));
+  }
+  grime(g, rng, 512, 256, 0.35);
+  return tex(c);
+}
+
+/** Façade : fenêtres (couleur) + carte émissive (fenêtres allumées la nuit). */
+export function facadeTextures(seed: number, wall: string, lit = 0.45): { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture } {
+  const [c, g] = canvas(256, 256);
+  const [ce, ge] = canvas(256, 256);
+  const rng = new Rng(seed);
+  g.fillStyle = wall; g.fillRect(0, 0, 256, 256);
+  ge.fillStyle = '#000'; ge.fillRect(0, 0, 256, 256);
+  grime(g, rng, 256, 256, 0.3);
+  for (let y = 12; y < 256; y += 32) for (let x = 10; x < 256; x += 32) {
+    g.fillStyle = '#1a1714'; g.fillRect(x, y, 14, 20);
+    g.fillStyle = 'rgba(150,140,110,0.25)'; g.fillRect(x + 1, y + 1, 5, 18);
+    g.fillStyle = '#2a2620'; g.fillRect(x - 2, y + 20, 18, 3);
+    if (rng.chance(lit)) {
+      const warm = rng.range(0.7, 1);
+      ge.fillStyle = `rgb(${Math.round(255 * warm)},${Math.round(170 * warm)},${Math.round(80 * warm)})`;
+      ge.fillRect(x, y, 14, 20);
+    }
+  }
+  return { map: tex(c), emissive: tex(ce) };
+}
+
+export function smokeSprite(): THREE.CanvasTexture {
+  const [c, g] = canvas(64, 64);
+  const grd = g.createRadialGradient(32, 32, 2, 32, 32, 32);
+  grd.addColorStop(0, 'rgba(255,255,255,0.9)');
+  grd.addColorStop(0.5, 'rgba(255,255,255,0.35)');
+  grd.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = grd; g.fillRect(0, 0, 64, 64);
+  return tex(c, false, false);
+}
+
+export function fogNoiseTexture(): THREE.DataTexture {
+  const n = 256;
+  const data = new Uint8Array(n * n * 4);
+  const rng = new Rng(77);
+  // bruit de valeur multi-octaves, tuilable
+  const grid = (s: number) => { const a: number[] = []; for (let i = 0; i < s * s; i++) a.push(rng.next()); return a; };
+  const octs = [4, 8, 16, 32].map((s) => ({ s, g: grid(s) }));
+  for (let y = 0; y < n; y++) for (let x = 0; x < n; x++) {
+    let v = 0, amp = 0.5, tot = 0;
+    for (const o of octs) {
+      const fx = (x / n) * o.s, fy = (y / n) * o.s;
+      const x0 = Math.floor(fx), y0 = Math.floor(fy);
+      const tx = fx - x0, ty = fy - y0;
+      const sx = tx * tx * (3 - 2 * tx), sy = ty * ty * (3 - 2 * ty);
+      const at = (i: number, j: number) => o.g[((j % o.s) * o.s) + (i % o.s)];
+      const a = at(x0, y0), b = at(x0 + 1, y0), c = at(x0, y0 + 1), d = at(x0 + 1, y0 + 1);
+      v += amp * (a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy);
+      tot += amp; amp *= 0.5;
+    }
+    const val = Math.round((v / tot) * 255);
+    const i = (y * n + x) * 4;
+    data[i] = data[i + 1] = data[i + 2] = val; data[i + 3] = 255;
+  }
+  const t = new THREE.DataTexture(data, n, n);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
+  t.generateMipmaps = true;
+  t.needsUpdate = true;
+  return t;
+}
+
+/** Panneau de texte (plaques, étiquettes, tableaux). */
+export function textCanvas(w: number, h: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D; texture: THREE.CanvasTexture } {
+  const [c, g] = canvas(w, h);
+  const t = tex(c, false);
+  return { canvas: c, ctx: g, texture: t };
+}
+
+export function plaqueTexture(text: string, bg = '#8a6a2e', fg = '#1d1408'): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 64);
+  g.fillStyle = bg; g.fillRect(0, 0, 256, 64);
+  g.strokeStyle = 'rgba(0,0,0,0.5)'; g.lineWidth = 4; g.strokeRect(3, 3, 250, 58);
+  g.fillStyle = 'rgba(255,230,170,0.25)'; g.fillRect(6, 6, 244, 10);
+  g.fillStyle = fg; g.font = 'bold 28px Georgia, serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  let size = 28;
+  while (g.measureText(text).width > 230 && size > 12) { size -= 2; g.font = `bold ${size}px Georgia, serif`; }
+  g.fillText(text, 128, 34);
+  g.fillStyle = '#2b2010';
+  for (const [x, y] of [[10, 32], [246, 32]]) { g.beginPath(); g.arc(x, y, 3, 0, Math.PI * 2); g.fill(); }
+  return tex(c, false);
+}
+
+/** Cadran d'instrument. */
+export function dialTexture(label: string, min: number, max: number, step: number, opts: { red?: number; unit?: string; start?: number; sweep?: number } = {}): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 256);
+  const start = opts.start ?? Math.PI * 0.75, sweep = opts.sweep ?? Math.PI * 1.5;
+  g.fillStyle = '#e9dfc4'; g.beginPath(); g.arc(128, 128, 124, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = '#7a5a22'; g.lineWidth = 8; g.stroke();
+  if (opts.red !== undefined) {
+    g.strokeStyle = '#a3241c'; g.lineWidth = 14;
+    g.beginPath(); g.arc(128, 128, 96, start + sweep * ((opts.red - min) / (max - min)), start + sweep); g.stroke();
+  }
+  g.fillStyle = '#1b140c'; g.strokeStyle = '#1b140c';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (let v = min; v <= max + 1e-6; v += step) {
+    const a = start + sweep * ((v - min) / (max - min));
+    g.lineWidth = 3;
+    g.beginPath(); g.moveTo(128 + Math.cos(a) * 104, 128 + Math.sin(a) * 104); g.lineTo(128 + Math.cos(a) * 88, 128 + Math.sin(a) * 88); g.stroke();
+    g.font = 'bold 20px Georgia, serif';
+    g.fillText(String(Math.round(v * 10) / 10), 128 + Math.cos(a) * 68, 128 + Math.sin(a) * 68);
+  }
+  g.font = 'italic 18px Georgia, serif';
+  g.fillText(label, 128, 172);
+  if (opts.unit) { g.font = '14px Georgia, serif'; g.fillText(opts.unit, 128, 196); }
+  return tex(c, false);
+}
+
+export function compassTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 256);
+  g.fillStyle = '#e9dfc4'; g.beginPath(); g.arc(128, 128, 124, 0, Math.PI * 2); g.fill();
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SO', 'O', 'NO'];
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 - Math.PI / 2;
+    g.fillStyle = i === 0 ? '#a3241c' : '#1b140c';
+    g.font = i % 2 ? '18px Georgia' : 'bold 30px Georgia';
+    g.fillText(dirs[i], 128 + Math.cos(a) * 92, 128 + Math.sin(a) * 92);
+  }
+  g.strokeStyle = '#1b140c';
+  for (let i = 0; i < 72; i++) {
+    const a = (i / 72) * Math.PI * 2;
+    g.lineWidth = i % 9 === 0 ? 3 : 1;
+    g.beginPath(); g.moveTo(128 + Math.cos(a) * 122, 128 + Math.sin(a) * 122); g.lineTo(128 + Math.cos(a) * 112, 128 + Math.sin(a) * 112); g.stroke();
+  }
+  g.fillStyle = '#a3241c';
+  g.beginPath(); g.moveTo(128, 50); g.lineTo(140, 128); g.lineTo(116, 128); g.fill();
+  g.fillStyle = '#1b140c';
+  g.beginPath(); g.moveTo(128, 206); g.lineTo(140, 128); g.lineTo(116, 128); g.fill();
+  return tex(c, false);
+}
+
+export function clockTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 256);
+  g.fillStyle = '#efe6cc'; g.beginPath(); g.arc(128, 128, 124, 0, Math.PI * 2); g.fill();
+  g.strokeStyle = '#3b2a12'; g.lineWidth = 6; g.stroke();
+  g.fillStyle = '#1b140c'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 26px Georgia';
+  const rom = ['XII', 'I', 'II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X', 'XI'];
+  for (let i = 0; i < 12; i++) {
+    const a = (i / 12) * Math.PI * 2 - Math.PI / 2;
+    g.fillText(rom[i], 128 + Math.cos(a) * 94, 128 + Math.sin(a) * 94);
+  }
+  return tex(c, false);
+}
+
+function shade(hex: string, l: number): string {
+  const n = parseInt(hex.slice(1), 16);
+  const r = Math.max(0, Math.min(255, (n >> 16) + l)), gg = Math.max(0, Math.min(255, ((n >> 8) & 255) + l)), b = Math.max(0, Math.min(255, (n & 255) + l));
+  return `rgb(${r},${gg},${b})`;
+}
+
+function grime(g: CanvasRenderingContext2D, rng: Rng, w: number, h: number, k: number) {
+  for (let i = 0; i < 60; i++) {
+    const x = rng.range(0, w), y = rng.range(0, h);
+    const grd = g.createLinearGradient(x, y, x, y + rng.range(20, 80));
+    grd.addColorStop(0, `rgba(20,15,10,${rng.range(0, k)})`);
+    grd.addColorStop(1, 'rgba(20,15,10,0)');
+    g.fillStyle = grd; g.fillRect(x, y, rng.range(3, 14), 80);
+  }
+}

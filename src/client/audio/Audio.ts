@@ -1,0 +1,132 @@
+import type { GameEventKind } from '../../shared/sim/state';
+
+/** Sons entièrement synthétisés (WebAudio) : aucun fichier audio requis. */
+export class Audio {
+  private ctx: AudioContext | null = null;
+  private master!: GainNode;
+  private noise!: AudioBuffer;
+  private loops: Record<string, { gain: GainNode; filter?: BiquadFilterNode; osc?: OscillatorNode[] }> = {};
+  private chuffAcc = 0;
+  private stepAcc = 0;
+
+  start() {
+    if (this.ctx) { void this.ctx.resume(); return; }
+    const ctx = new AudioContext();
+    this.ctx = ctx;
+    this.master = ctx.createGain(); this.master.gain.value = 0.7; this.master.connect(ctx.destination);
+    const len = ctx.sampleRate * 2;
+    this.noise = ctx.createBuffer(1, len, ctx.sampleRate);
+    const d = this.noise.getChannelData(0);
+    let b = 0;
+    for (let i = 0; i < len; i++) { const w = Math.random() * 2 - 1; b = 0.97 * b + 0.03 * w; d[i] = w * 0.5 + b * 2; }
+    this.loops.wind = this.noiseLoop('bandpass', 400, 0.6);
+    this.loops.fire = this.noiseLoop('lowpass', 220, 1);
+    this.loops.hiss = this.noiseLoop('highpass', 2500, 1);
+    this.loops.fog = this.noiseLoop('lowpass', 120, 1);
+    this.loops.whistle = this.toneLoop([392, 466, 587]);
+    this.loops.creak = this.noiseLoop('bandpass', 900, 8);
+  }
+
+  private noiseLoop(type: BiquadFilterType, freq: number, q: number) {
+    const ctx = this.ctx!;
+    const src = ctx.createBufferSource(); src.buffer = this.noise; src.loop = true;
+    src.playbackRate.value = 0.7 + Math.random() * 0.6;
+    const filter = ctx.createBiquadFilter(); filter.type = type; filter.frequency.value = freq; filter.Q.value = q;
+    const gain = ctx.createGain(); gain.gain.value = 0;
+    src.connect(filter).connect(gain).connect(this.master);
+    src.start();
+    return { gain, filter };
+  }
+
+  private toneLoop(freqs: number[]) {
+    const ctx = this.ctx!;
+    const gain = ctx.createGain(); gain.gain.value = 0;
+    const osc = freqs.map((f) => { const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f; const g = ctx.createGain(); g.gain.value = 0.15; o.connect(g).connect(gain); o.start(); return o; });
+    const filter = ctx.createBiquadFilter(); filter.type = 'lowpass'; filter.frequency.value = 2200;
+    gain.disconnect(); gain.connect(filter).connect(this.master);
+    return { gain, filter, osc };
+  }
+
+  private set(name: string, v: number) {
+    const l = this.loops[name];
+    if (l && this.ctx) l.gain.gain.setTargetAtTime(v, this.ctx.currentTime, 0.08);
+  }
+
+  /** Mise à jour des ambiances continues. Les distances sont en mètres. */
+  update(dt: number, o: { airspeed: number; altitudeWind: number; fireK: number; doorOpen: boolean; distFurnace: number; safety: boolean; distBoiler: number; whistle: boolean; rpm: number; distEngine: number; inFog: boolean; walking: boolean; running: boolean; shipMotion: number }) {
+    if (!this.ctx) return;
+    const att = (d: number) => 1 / (1 + d * d * 0.02);
+    this.set('wind', Math.min(0.5, 0.04 + o.altitudeWind * 0.02 + o.airspeed * 0.018));
+    this.loops.wind.filter!.frequency.setTargetAtTime(300 + o.airspeed * 40, this.ctx.currentTime, 0.2);
+    this.set('fire', o.fireK * (o.doorOpen ? 0.7 : 0.25) * att(o.distFurnace));
+    this.set('hiss', o.safety ? 0.35 * att(o.distBoiler * 0.3) : 0);
+    this.set('whistle', o.whistle ? 0.25 : 0);
+    this.set('fog', o.inFog ? 0.5 : 0);
+    this.set('creak', Math.min(0.05, o.shipMotion * 0.01));
+    // halètement de la machine
+    const rate = Math.abs(o.rpm) * 7;
+    this.chuffAcc += rate * dt;
+    if (this.chuffAcc >= 1) {
+      this.chuffAcc -= 1;
+      this.burst(0.09, 'bandpass', 500 + Math.random() * 200, 0.35 * att(o.distEngine * 0.6) * Math.min(1, Math.abs(o.rpm) + 0.2), 2);
+    }
+    // pas
+    if (o.walking) {
+      this.stepAcc += dt * (o.running ? 3.2 : 2.0);
+      if (this.stepAcc >= 1) { this.stepAcc -= 1; this.burst(0.05, 'lowpass', 700, 0.12, 1); this.tone(110 + Math.random() * 30, 0.06, 0.05, 'triangle'); }
+    }
+  }
+
+  event(kind: GameEventKind, dist: number) {
+    if (!this.ctx) return;
+    const a = 1 / (1 + dist * dist * 0.01);
+    switch (kind) {
+      case 'coin': this.tone(1320, 0.4, 0.2 * a, 'sine'); setTimeout(() => this.tone(1760, 0.5, 0.18 * a, 'sine'), 90); break;
+      case 'shovel': this.burst(0.35, 'bandpass', 2000, 0.3 * a, 1.5); break;
+      case 'coalIn': this.burst(0.25, 'lowpass', 600, 0.5 * a, 1); this.burst(0.6, 'lowpass', 200, 0.3 * a, 1); break;
+      case 'clank': this.tone(220, 0.15, 0.25 * a, 'square', 900); this.tone(331, 0.1, 0.15 * a, 'square', 1200); break;
+      case 'valve': this.tone(700 + Math.random() * 200, 0.04, 0.04 * a, 'triangle'); break;
+      case 'thud': this.burst(0.6, 'lowpass', 140, 0.9 * a, 1); this.tone(55, 0.6, 0.5 * a, 'sine'); break;
+      case 'explosion': this.burst(2.5, 'lowpass', 300, 1.5 * a, 1); this.tone(40, 2, 0.9 * a, 'sine'); break;
+      case 'bell': this.tone(523, 2.0, 0.3 * a, 'sine'); this.tone(1046, 1.5, 0.1 * a, 'sine'); break;
+      case 'crateUp': this.burst(0.2, 'lowpass', 500, 0.3 * a, 1); break;
+      case 'crateDown': this.burst(0.25, 'lowpass', 300, 0.5 * a, 1); this.tone(90, 0.2, 0.3 * a, 'sine'); break;
+      case 'moor': this.burst(0.8, 'bandpass', 700, 0.3 * a, 4); this.tone(180, 0.3, 0.2 * a, 'square', 600); break;
+      case 'unmoor': this.burst(0.6, 'bandpass', 900, 0.3 * a, 4); break;
+      case 'fill': this.burst(2.5, 'lowpass', 350, 0.4 * a, 1); break;
+      case 'ignite': this.burst(1.0, 'lowpass', 400, 0.6 * a, 1); break;
+      case 'cough': this.burst(0.25, 'bandpass', 350, 0.6, 3); break;
+      case 'splash': this.burst(0.5, 'highpass', 1500, 0.3 * a, 1); break;
+    }
+  }
+
+  /** Cloche d'une tour (n coups). */
+  bells(n: number, dist: number) {
+    for (let i = 0; i < n; i++) setTimeout(() => this.event('bell', dist), i * 1400);
+  }
+
+  private burst(dur: number, type: BiquadFilterType, freq: number, vol: number, q: number) {
+    const ctx = this.ctx!;
+    if (vol < 0.002) return;
+    const src = ctx.createBufferSource(); src.buffer = this.noise;
+    const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q;
+    const g = ctx.createGain();
+    const t = ctx.currentTime;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(f).connect(g).connect(this.master);
+    src.start(t, Math.random() * 1.5); src.stop(t + dur + 0.05);
+  }
+
+  private tone(freq: number, dur: number, vol: number, type: OscillatorType, filterFreq?: number) {
+    const ctx = this.ctx!;
+    if (vol < 0.002) return;
+    const o = ctx.createOscillator(); o.type = type; o.frequency.value = freq;
+    const g = ctx.createGain();
+    const t = ctx.currentTime;
+    g.gain.setValueAtTime(vol, t); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    let node: AudioNode = o;
+    if (filterFreq) { const f = ctx.createBiquadFilter(); f.type = 'lowpass'; f.frequency.value = filterFreq; o.connect(f); node = f; }
+    node.connect(g).connect(this.master);
+    o.start(t); o.stop(t + dur + 0.05);
+  }
+}

@@ -1,0 +1,257 @@
+import { DT, FOG_TOP, GRAVITY } from '../constants';
+import { clamp, forwardOf, rightOf, localToWorld, vdot, wrapAngle, type Vec3, v3 } from '../math';
+import type { ShipState, WorldState, CrateState } from './state';
+import { SHIP, SHIP_HULL_SPHERES, SHIP_CARGO_SLOTS } from './shipLayout';
+import type { WorldDef, PierDef } from './worldGen';
+
+/**
+ * Simulation systémique du dirigeable :
+ *  charbon -> foyer -> chaudière (eau, température, pression de saturation) -> vapeur
+ *  vapeur -> machine (régulateur, levier de marche) -> hélices -> poussée
+ *  vapeur -> injecteur (eau du réservoir) / compresseur (gaz) / sifflet / soupape de sûreté
+ *  gaz (ballon / réservoir) + lest + masse embarquée -> portance -> altitude
+ *  brume toxique -> corrosion de la coque et fuite du ballon
+ */
+export const COAL_HEAT_KJ = 26000;
+const LATENT_KJ = 2100;
+const LIFT_PER_M3 = 1.02; // kg de portance par m³ au niveau de la brume
+const SAFETY_BAR = 12;
+
+/** Pression de vapeur saturante (bar absolus) — équation d'Antoine. */
+export function saturationBar(tempC: number): number {
+  if (tempC < 1) return 0.006;
+  return Math.pow(10, 8.14019 - 1810.94 / (244.485 + tempC)) / 750.06;
+}
+
+export const airDensityFactor = (y: number) => Math.exp(-(y - FOG_TOP) / 1800);
+
+export function newShip(id: string, name: string, pos: Vec3, yaw: number, isAI: boolean): ShipState {
+  return {
+    id, name, isAI, pos: { ...pos }, vel: v3(), yaw, yawRate: 0, pitch: 0, roll: 0,
+    controls: { rudder: 0, throttle: 0, reverser: 0, gasValve: 0, ventValve: 0, ballastValve: 0, damper: 0.3, injector: 0, compressor: 0, doorOpen: false, lantern: false, whistle: 0 },
+    fire: { coal: 6, temp: 520, lit: true },
+    boiler: { water: 300, temp: 150, pressure: saturationBar(150) - 1, damage: 0, safetyOpen: false },
+    engine: { rpm: 0, crank: 0 },
+    gas: { envelope: 11550, tank: 3200 },
+    tanks: { coal: 320, water: 700, ballast: 900 },
+    hull: 1,
+    moored: null,
+    cargoSlots: SHIP_CARGO_SLOTS.map(() => null),
+    mass: 0, lift: 0, steamFlow: 0, airspeed: 0,
+  };
+}
+
+export function shipMass(s: ShipState, crates: Record<string, CrateState>, extra = 0): number {
+  let m = SHIP.dryMass + s.tanks.coal + s.tanks.water + s.tanks.ballast + s.boiler.water + s.fire.coal + extra;
+  for (const id of s.cargoSlots) if (id && crates[id]) m += crates[id].mass;
+  return m;
+}
+
+export interface ShipStepCtx {
+  world: WorldState;
+  def: WorldDef;
+  /** Masse des personnages à bord. */
+  passengers: number;
+  emit: (kind: import('./state').GameEvent['kind'], pos: Vec3) => void;
+}
+
+export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
+  const c = s.controls;
+  const dt = DT;
+
+  // ---------- Foyer ----------
+  const f = s.fire;
+  let burn = 0;
+  if (f.lit && f.coal > 0) {
+    const ignite = clamp((f.temp - 120) / 300, 0, 1);
+    burn = (0.012 + 0.11 * c.damper + (c.doorOpen ? 0.03 : 0)) * Math.min(1, f.coal / 4) * Math.max(0.15, ignite);
+    burn = Math.min(burn, f.coal / dt);
+  }
+  f.coal = Math.max(0, f.coal - burn * dt);
+  const targetT = burn > 0 ? (220 + 1050 * Math.min(1, burn / 0.11)) * (c.doorOpen ? 0.75 : 1) : 20;
+  f.temp += (targetT - f.temp) * dt * (targetT > f.temp ? 0.25 : 0.06);
+  if (f.lit && f.coal <= 0.01 && f.temp < 140) f.lit = false;
+  const heatKW = burn * COAL_HEAT_KJ * (c.doorOpen ? 0.45 : 0.62);
+
+  // ---------- Chaudière ----------
+  const b = s.boiler;
+  const pAbs = saturationBar(b.temp);
+  b.pressure = pAbs - 1;
+  const gauge = Math.max(0, b.pressure);
+  const steamAvail = b.water > 5 && gauge > 0.2;
+  const flowK = steamAvail ? Math.sqrt(gauge / 10) : 0;
+
+  const engineSteam = c.throttle * 0.55 * flowK;
+  const injectorOn = c.injector > 0 && gauge > 1.2 && s.tanks.water > 0;
+  const feed = injectorOn ? Math.min(c.injector * 1.4, s.tanks.water / dt) : 0;
+  const injectorSteam = injectorOn ? c.injector * 0.06 : 0;
+  const compSteam = c.compressor * 0.22 * flowK;
+  const whistleSteam = c.whistle > 0 ? 0.12 * flowK : 0;
+  if (b.safetyOpen) { if (gauge < SAFETY_BAR - 0.6) b.safetyOpen = false; }
+  else if (gauge > SAFETY_BAR) b.safetyOpen = true;
+  const safetySteam = b.safetyOpen ? 0.5 + (gauge - SAFETY_BAR + 0.6) * 0.6 : 0;
+  let steam = engineSteam + injectorSteam + compSteam + whistleSteam + safetySteam;
+  steam = Math.min(steam, Math.max(0, b.water - 1) / dt);
+  s.steamFlow = steam;
+
+  const heatCap = b.water * 4.186 + 900; // kJ/K (eau + acier)
+  const lossKW = 0.9 * (b.temp - 20);
+  const dE = heatKW - lossKW - steam * LATENT_KJ - feed * 4.186 * (b.temp - 15);
+  b.temp = clamp(b.temp + (dE / heatCap) * dt, 15, 260);
+  b.water = clamp(b.water - steam * dt + feed * dt, 0, SHIP.caps.boilerWater);
+  s.tanks.water = Math.max(0, s.tanks.water - feed * dt);
+  // surchauffe / manque d'eau
+  if (gauge > 14) b.damage += (gauge - 14) * 0.03 * dt;
+  if (b.water < 50 && heatKW > 150) b.damage += 0.02 * dt;
+  b.damage = clamp(b.damage, 0, 1);
+
+  // ---------- Machine ----------
+  const enginePower = engineSteam > 0 ? clamp((engineSteam / 0.55) * (0.4 + gauge / 16), 0, 1.25) : 0;
+  const targetRpm = c.reverser === 0 ? 0 : enginePower * c.reverser;
+  s.engine.rpm += (targetRpm - s.engine.rpm) * dt * 0.6;
+  s.engine.crank = (s.engine.crank + s.engine.rpm * dt * 14) % (Math.PI * 2);
+
+  // ---------- Gaz & lest ----------
+  const g = s.gas;
+  const toEnv = Math.min(c.gasValve * 30 * dt, g.tank, SHIP.caps.envelope - g.envelope);
+  g.tank -= toEnv; g.envelope += toEnv;
+  g.envelope = Math.max(0, g.envelope - c.ventValve * 40 * dt);
+  const comp = Math.min(compSteam > 0 ? (compSteam / 0.22) * 22 * dt * Math.min(1, gauge / 5) : 0, g.envelope, SHIP.caps.tank - g.tank);
+  g.envelope -= comp; g.tank += comp;
+  s.tanks.ballast = Math.max(0, s.tanks.ballast - c.ballastValve * 60 * dt);
+  c.whistle = Math.max(0, c.whistle - dt);
+
+  // ---------- Brume corrosive ----------
+  const gondolaDepth = FOG_TOP - (s.pos.y - 0.5);
+  if (gondolaDepth > 0) s.hull = Math.max(0, s.hull - 0.006 * Math.min(3, 0.5 + gondolaDepth / 5) * dt);
+  const envDepth = FOG_TOP - (s.pos.y + SHIP.envelope.y - SHIP.envelope.radius);
+  if (envDepth > 0) g.envelope = Math.max(0, g.envelope - 4 * Math.min(4, envDepth / 3) * dt);
+  // une coque abîmée fuit
+  if (s.hull < 0.6) g.envelope = Math.max(0, g.envelope - (0.6 - s.hull) * 6 * dt);
+}
+
+export function stepShipMotion(s: ShipState, ctx: ShipStepCtx) {
+  const dt = DT;
+  const mass = shipMass(s, ctx.world.crates, ctx.passengers);
+  s.mass = mass;
+  s.lift = s.gas.envelope * LIFT_PER_M3 * airDensityFactor(s.pos.y);
+
+  if (s.moored) {
+    const pier = mooringPier(ctx.def, s.moored.cityId, s.moored.pier);
+    if (pier) {
+      // les amarres ramènent doucement le navire à son poste
+      const k = 1 - Math.exp(-dt * 0.8);
+      s.pos.x += (pier.berth.pos.x - s.pos.x) * k;
+      s.pos.y += (pier.berth.pos.y - s.pos.y) * k;
+      s.pos.z += (pier.berth.pos.z - s.pos.z) * k;
+      s.yaw = wrapAngle(s.yaw + wrapAngle(s.moored.yaw - s.yaw) * k);
+      s.vel = v3(); s.yawRate = 0;
+      s.pitch *= 0.95; s.roll *= 0.95;
+      s.airspeed = 0;
+      return;
+    }
+  }
+
+  const fwd = forwardOf(s.yaw), right = rightOf(s.yaw);
+  const wind = ctx.world.wind;
+  const rel = { x: s.vel.x - wind.x, y: s.vel.y, z: s.vel.z - wind.z };
+  const vF = vdot(rel, fwd), vR = vdot(rel, right);
+  s.airspeed = Math.hypot(vF, vR);
+
+  const prop = s.engine.rpm;
+  const thrust = 9500 * prop * Math.abs(prop) * (prop < 0 ? 0.6 : 1);
+  const dragF = -28 * vF * Math.abs(vF);
+  const dragR = -160 * vR * Math.abs(vR) - 120 * vR;
+  const fx = fwd.x * (thrust + dragF) + right.x * dragR;
+  const fz = fwd.z * (thrust + dragF) + right.z * dragR;
+  const fy = (s.lift - mass) * GRAVITY - 650 * s.vel.y * Math.abs(s.vel.y) - 300 * s.vel.y;
+  const inertia = mass * 1.3; // masse ajoutée de l'air déplacé
+  s.vel.x += (fx / inertia) * dt;
+  s.vel.y += (fy / inertia) * dt;
+  s.vel.z += (fz / inertia) * dt;
+
+  // gouvernail : efficace avec la vitesse, un peu avec le souffle des hélices
+  const rudderEff = 0.00028 * vF * Math.abs(vF) + 0.012 * Math.abs(prop);
+  const yawAcc = -s.controls.rudder * rudderEff - s.yawRate * 0.55;
+  s.yawRate += yawAcc * dt;
+  s.yaw = wrapAngle(s.yaw + s.yawRate * dt);
+
+  s.pos.x += s.vel.x * dt; s.pos.y += s.vel.y * dt; s.pos.z += s.vel.z * dt;
+
+  // assiette visuelle
+  const accF = (thrust + dragF) / inertia;
+  s.pitch += (clamp(-accF * 0.04 + s.vel.y * 0.006, -0.08, 0.08) - s.pitch) * dt * 1.5;
+  s.roll += (clamp(s.yawRate * vF * 0.02, -0.1, 0.1) - s.roll) * dt * 1.5;
+
+  collideShip(s, ctx);
+}
+
+function collideShip(s: ShipState, ctx: ShipStepCtx) {
+  for (const sp of SHIP_HULL_SPHERES) {
+    const c = localToWorld(sp.c, s.pos, s.yaw);
+    for (const o of ctx.def.obstacles) {
+      if (c.x + sp.r < o.min.x || c.x - sp.r > o.max.x || c.y + sp.r < o.min.y || c.y - sp.r > o.max.y || c.z + sp.r < o.min.z || c.z - sp.r > o.max.z) continue;
+      const px = clamp(c.x, o.min.x, o.max.x), py = clamp(c.y, o.min.y, o.max.y), pz = clamp(c.z, o.min.z, o.max.z);
+      let nx = c.x - px, ny = c.y - py, nz = c.z - pz;
+      const d = Math.hypot(nx, ny, nz);
+      if (d >= sp.r || d < 1e-6) continue;
+      nx /= d; ny /= d; nz /= d;
+      const pen = sp.r - d;
+      s.pos.x += nx * pen; s.pos.y += ny * pen; s.pos.z += nz * pen;
+      const vn = s.vel.x * nx + s.vel.y * ny + s.vel.z * nz;
+      if (vn < 0) {
+        s.vel.x -= vn * nx * 1.3; s.vel.y -= vn * ny * 1.3; s.vel.z -= vn * nz * 1.3;
+        if (-vn > 2.5) {
+          s.hull = Math.max(0, s.hull - (-vn - 2.5) * 0.04);
+          ctx.emit('thud', c);
+        }
+        s.yawRate *= 0.7;
+      }
+    }
+  }
+  // autres dirigeables
+  for (const o of Object.values(ctx.world.ships)) {
+    if (o === s) continue;
+    const d = Math.hypot(o.pos.x - s.pos.x, o.pos.z - s.pos.z);
+    if (d < 34 && Math.abs(o.pos.y - s.pos.y) < 16) {
+      // test grossier gondole/ballon : axes des deux navires
+      const push = (34 - d) * 0.02;
+      const nx = (s.pos.x - o.pos.x) / (d || 1), nz = (s.pos.z - o.pos.z) / (d || 1);
+      if (closestShipDistance(s, o) < 12) {
+        s.pos.x += nx * push; s.pos.z += nz * push;
+        s.vel.x += nx * push; s.vel.z += nz * push;
+      }
+    }
+  }
+}
+
+function closestShipDistance(a: ShipState, b: ShipState): number {
+  let best = Infinity;
+  for (let i = -16; i <= 16; i += 8) for (let j = -16; j <= 16; j += 8) {
+    const pa = localToWorld({ x: 0, y: 6, z: i }, a.pos, a.yaw);
+    const pb = localToWorld({ x: 0, y: 6, z: j }, b.pos, b.yaw);
+    best = Math.min(best, Math.hypot(pa.x - pb.x, pa.y - pb.y, pa.z - pb.z));
+  }
+  return best;
+}
+
+export function mooringPier(def: WorldDef, cityId: string, pier: number): PierDef | undefined {
+  return def.cities.find((c) => c.id === cityId)?.piers[pier];
+}
+
+/** Poste d'amarrage atteignable par ce navire (proche et lent). */
+export function findBerth(def: WorldDef, s: ShipState, world: WorldState): { cityId: string; pier: number; yaw: number } | null {
+  for (const c of def.cities) {
+    for (let i = 0; i < c.piers.length; i++) {
+      const p = c.piers[i];
+      const d = Math.hypot(p.berth.pos.x - s.pos.x, p.berth.pos.z - s.pos.z);
+      const dy = Math.abs(p.berth.pos.y - s.pos.y);
+      // les deux sens d'accostage sont possibles (proue vers la ville ou vers le large)
+      const yaws = [p.berth.yaw, wrapAngle(p.berth.yaw + Math.PI)];
+      const yaw = yaws.find((y) => Math.abs(wrapAngle(y - s.yaw)) < 0.6);
+      const taken = Object.values(world.ships).some((o) => o !== s && o.moored?.cityId === c.id && o.moored.pier === i);
+      if (!taken && yaw !== undefined && d < 12 && dy < 5 && Math.hypot(s.vel.x, s.vel.z) < 3) return { cityId: c.id, pier: i, yaw };
+    }
+  }
+  return null;
+}
