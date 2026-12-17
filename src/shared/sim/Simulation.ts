@@ -1,13 +1,13 @@
 import { DT, FOG_TOP, GRAVITY, PLAYER_EYE, REACH, START_HOUR, DAY_LENGTH_S, WORLD_SEED } from '../constants';
 import { type Vec3, v3, clamp, localToWorld, worldToLocal, wrapAngle, vadd, vscale, vsub, vdot, rightOf } from '../math';
 import { Rng } from '../rng';
-import type { ClientCommand, PlayerInput } from '../protocol';
+import type { ClientCommand, PlayerInput, PilotAction } from '../protocol';
 import { emptyInput } from '../protocol';
 import type { CrateState, GameEvent, PlayerState, ShipState, WorldState } from './state';
 import { generateWorld, type WorldDef } from './worldGen';
 import { PhysicsWorld, initPhysics } from './physicsWorld';
-import { SHIP, SHIP_CARGO_SLOTS, SHIP_CONTROLS, CRATE_SIZE, type ShipControlDef } from './shipLayout';
-import { newShip, stepShipSystems, stepShipMotion, findBerth } from './airship';
+import { SHIP, SHIP_CARGO_SLOTS, SHIP_CONTROLS, CRATE_SIZE, controlDef, type ShipControlDef } from './shipLayout';
+import { newShip, stepShipSystems, stepShipMotion, findBerth, BALLOON } from './airship';
 import { stepEconomy, cityById, GAS_PRICE, WATER_PRICE } from './economy';
 import { spawnNpcs, stepNpcs, spawnAiShips, stepAiShip } from './npc';
 
@@ -60,7 +60,14 @@ export class Simulation {
       case 'input': this.inputs.set(cmd.playerId, cmd.input); break;
       case 'use': this.use(cmd.playerId, cmd.dir); break;
       case 'nudge': this.nudge(cmd.playerId, cmd.amount); break;
+      case 'drag': this.drag(cmd.playerId, cmd.target, cmd.amount); break;
+      case 'pilot': this.pilotAction(cmd.playerId, cmd.action); break;
     }
+  }
+
+  /** Point d'apparition : dans les quartiers, à côté de la couchette, tourné vers l'escalier. */
+  private quartersSpawn(s: ShipState): { pos: Vec3; yaw: number } {
+    return { pos: localToWorld(v3(-0.8, SHIP.lowerDeckY + 0.05, -4.6), s.pos, s.yaw), yaw: s.yaw - Math.PI / 2 };
   }
 
   private addPlayer(id: string, name: string) {
@@ -73,9 +80,10 @@ export class Simulation {
     ship.moored = { cityId: city.id, pier: pierIdx, yaw: pier.berth.yaw };
     this.state.ships[shipId] = ship;
     this.phys.addShip(shipId, ship.pos, ship.yaw);
-    const feet = localToWorld(v3(0, 0.05, -7.3), ship.pos, ship.yaw);
+    const spawn = this.quartersSpawn(ship);
+    const feet = spawn.pos;
     const p: PlayerState = {
-      id, name, pos: feet, velY: 0, yaw: ship.yaw, pitch: 0, carryYaw: 0, grounded: true, onShip: shipId, shipId,
+      id, name, pos: feet, velY: 0, yaw: spawn.yaw, pitch: 0, carryYaw: 0, grounded: true, onShip: shipId, shipId, piloting: null,
       held: { kind: 'none' }, money: 60, lastCity: city.id, focus: null, blackout: 1, choke: 0,
       sequence: { kind: 'wake', t: 0, reason: '' }, log: [],
     };
@@ -101,6 +109,12 @@ export class Simulation {
     const prev = new Map<string, { pos: Vec3; yaw: number }>();
     for (const s of Object.values(w.ships)) prev.set(s.id, { pos: { ...s.pos }, yaw: s.yaw });
 
+    // commandes maintenues au clavier : relâchées si personne ne tient la barre
+    for (const s of Object.values(w.ships)) {
+      if (!Object.values(w.players).some((p) => p.piloting === s.id)) {
+        s.controls.blast = false; s.controls.ventPull = false; s.controls.ballastPull = false;
+      }
+    }
     for (const s of Object.values(w.ships)) {
       if (s.ai) { stepAiShip(s, w, this.def, this.rng); continue; }
       const passengers = Object.values(w.players).filter((p) => p.onShip === s.id).length * 80
@@ -140,8 +154,40 @@ export class Simulation {
       }
     }
 
-    if (p.sequence) { this.stepSequence(p); return; }
+    if (p.sequence) { p.piloting = null; this.stepSequence(p); return; }
 
+    if (p.piloting) {
+      this.stepPilot(p, input);
+    } else this.walk(p, input);
+
+    // focus
+    const target = this.findTarget(p);
+    this.focusCache.set(p.id, target);
+    p.focus = target ? targetId(target) : null;
+  }
+
+  /** Au poste : le joueur reste devant la barre, le clavier manœuvre les commandes. */
+  private stepPilot(p: PlayerState, input: PlayerInput) {
+    const s = this.state.ships[p.piloting!];
+    if (!s) { p.piloting = null; return; }
+    p.pos = localToWorld(SHIP.standPoint, s.pos, s.yaw);
+    p.velY = 0; p.grounded = true; p.onShip = s.id; p.choke = 0;
+    this.phys.teleportPlayer(p.id, p.pos);
+    const pi = input.pilot;
+    const c = s.controls;
+    if (!pi) { c.blast = c.ventPull = c.ballastPull = false; return; }
+    const before = [c.rudder, c.throttle, c.burnerReg];
+    c.rudder = clamp(c.rudder + pi.rudder * 0.7 * DT, -1, 1);
+    c.throttle = clamp(c.throttle + pi.throttle * 0.45 * DT, 0, 1);
+    c.burnerReg = clamp(c.burnerReg + pi.burnerReg * 0.35 * DT, 0, 1);
+    const after = [c.rudder, c.throttle, c.burnerReg];
+    if (before.some((v, i) => Math.floor(v * 8) !== Math.floor(after[i] * 8))) this.emit('valve', s.pos);
+    c.blast = pi.blast && c.pilotLit;
+    c.ventPull = pi.vent;
+    c.ballastPull = pi.ballast && s.tanks.ballast > 0;
+  }
+
+  private walk(p: PlayerState, input: PlayerInput) {
     // déplacement
     const speed = (input.run ? 5.2 : 2.8) * (p.held.kind === 'crate' ? 0.6 : 1);
     const mx = clamp(input.moveX, -1, 1), mz = clamp(input.moveZ, -1, 1);
@@ -172,17 +218,56 @@ export class Simulation {
       p.choke = Math.max(0, p.choke - DT * 2);
       p.blackout = clamp(p.choke / 5, 0, 1);
     }
+  }
 
-    // focus & commandes continues
-    const target = this.findTarget(p);
-    this.focusCache.set(p.id, target);
-    p.focus = target ? targetId(target) : null;
-    if (target?.kind === 'control' && target.def.continuous && input.adjust) {
-      const cdef = target.def.continuous;
-      const c = target.ship.controls;
-      const before = c[cdef.key];
-      c[cdef.key] = clamp(before + input.adjust * cdef.rate * DT, cdef.min, cdef.max);
-      if (Math.floor(before * 8) !== Math.floor(c[cdef.key] * 8)) this.emit('valve', target.ship.pos);
+  private pilotAction(playerId: string, action: PilotAction) {
+    const p = this.state.players[playerId];
+    if (!p || !p.piloting || p.sequence) return;
+    const s = this.state.ships[p.piloting];
+    if (!s) return;
+    const c = s.controls;
+    switch (action) {
+      case 'exit': {
+        p.piloting = null;
+        // un pas en arrière de la barre
+        p.pos = localToWorld(v3(0, 0.05, -5.9), s.pos, s.yaw);
+        this.phys.teleportPlayer(p.id, p.pos);
+        c.blast = c.ventPull = c.ballastPull = false;
+        this.emit('clank', s.pos);
+        break;
+      }
+      case 'reverseUp': c.reverser = clamp(c.reverser + 1, -1, 1) as -1 | 0 | 1; this.emit('clank', s.pos); break;
+      case 'reverseDown': c.reverser = clamp(c.reverser - 1, -1, 1) as -1 | 0 | 1; this.emit('clank', s.pos); break;
+      case 'whistle': this.useControl(p, s, controlDef('whistle')!, 1); break;
+      case 'moor': this.useControl(p, s, controlDef('mooring')!, 1); break;
+      case 'lights': this.useControl(p, s, controlDef('lights')!, 1); break;
+    }
+  }
+
+  /** Accumulateur de glissé pour les commandes à crans (levier de marche). */
+  private notchAcc = new Map<string, number>();
+
+  private drag(playerId: string, target: string, amount: number) {
+    const p = this.state.players[playerId];
+    if (!p || p.sequence || !Number.isFinite(amount)) return;
+    const t = this.focusCache.get(playerId);
+    if (!t || t.kind !== 'control' || targetId(t) !== target || t.ship.ai) return;
+    const d = t.def, c = t.ship.controls;
+    amount = clamp(amount, -0.5, 0.5);
+    if (d.continuous) {
+      const k = d.continuous.key;
+      const before = c[k];
+      c[k] = clamp(before + amount * (d.continuous.max - d.continuous.min), d.continuous.min, d.continuous.max);
+      if (Math.floor(before * 8) !== Math.floor(c[k] * 8)) this.emit('valve', localToWorld(d.pos, t.ship.pos, t.ship.yaw));
+    } else if (d.kind === 'reverser') {
+      let acc = (this.notchAcc.get(playerId) ?? 0) + amount;
+      if (Math.abs(acc) > 0.3) {
+        const before = c.reverser;
+        c.reverser = clamp(c.reverser + Math.sign(acc), -1, 1) as -1 | 0 | 1;
+        if (before !== c.reverser) this.emit('clank', localToWorld(d.pos, t.ship.pos, t.ship.yaw));
+        acc = 0;
+      }
+      this.notchAcc.set(playerId, acc);
     }
   }
 
@@ -328,7 +413,21 @@ export class Simulation {
         }
         break;
       case 'whistle': c.whistle = 1.4; break;
-      case 'lantern': c.lantern = !c.lantern; this.emit('clank', s.pos); break;
+      case 'lights': c.lights = !c.lights; this.emit('clank', localToWorld(d.pos, s.pos, s.yaw)); break;
+      case 'chest': c.chestOpen = !c.chestOpen; this.emit('clank', localToWorld(d.pos, s.pos, s.yaw)); break;
+      case 'helm': {
+        if (Object.values(this.state.players).some((o) => o !== p && o.piloting === s.id)) break;
+        if (p.held.kind === 'crate') break;
+        if (p.held.kind === 'coal') p.held = { kind: 'none' };
+        p.piloting = s.id;
+        this.emit('clank', localToWorld(d.pos, s.pos, s.yaw));
+        break;
+      }
+      case 'pilotLight':
+        if (c.pilotLit) { c.pilotLit = false; this.emit('clank', localToWorld(SHIP.burner, s.pos, s.yaw)); }
+        else if (s.balloon.fuel > 0) { c.pilotLit = true; this.emit('ignite', localToWorld(SHIP.burner, s.pos, s.yaw)); }
+        else this.emit('cough', localToWorld(SHIP.burner, s.pos, s.yaw));
+        break;
       case 'bunk':
         if (!s.moored) { this.log(p, 'Impossible de dormir sans être amarré.'); break; }
         p.sequence = { kind: 'sleep', t: 0, reason: '' };
@@ -384,12 +483,12 @@ export class Simulation {
       this.emit('fill', pier.waterPipe);
       this.log(p, `Eau et lest remplis, -${cost} c.`);
     } else {
-      const m3 = Math.min(SHIP.caps.tank - ship.gas.tank, Math.floor(p.money / GAS_PRICE));
-      if (m3 < 1) return;
-      const cost = Math.ceil(m3 * GAS_PRICE);
-      ship.gas.tank += m3; p.money -= cost;
+      const kg = Math.min(SHIP.caps.fuel - ship.balloon.fuel, Math.floor(p.money / GAS_PRICE));
+      if (kg < 1) return;
+      const cost = Math.ceil(kg * GAS_PRICE);
+      ship.balloon.fuel += kg; p.money -= cost;
       this.emit('fill', pier.gasPump);
-      this.log(p, `Gaz : +${Math.round(m3)} m³, -${cost} c.`);
+      this.log(p, `Gaz des brûleurs : +${Math.round(kg)} kg, -${cost} c.`);
     }
   }
 
@@ -440,6 +539,10 @@ export class Simulation {
       if (add > 2) { s.fire.lit = s.fire.coal > 0 && add < 4; s.fire.temp = s.fire.lit ? 300 : 30; }
       s.boiler.temp = Math.max(35, s.boiler.temp - add * 18);
       s.controls.whistle = 0;
+      // les brûleurs ont veillé pendant le sommeil
+      s.balloon.fuel = Math.max(0, s.balloon.fuel - (s.balloon.heatKW / BALLOON.fuelKJ) * add * (DAY_LENGTH_S / 24));
+      if (s.balloon.fuel <= 0) s.controls.pilotLit = false;
+      s.electric.charge = clamp(s.electric.charge + (s.electric.gen - (s.controls.lights ? 0.0035 : 0.0003)) * add * (DAY_LENGTH_S / 24), 0, 1);
     }
     for (let i = 0; i < Math.min(80, add * 15); i++) { this.state.tick += 120; stepEconomy(this.state, this.def, this.rng); }
     this.log(p, add >= 5 ? 'Une nuit de sommeil.' : `Une sieste de ${Math.round(add)} h.`);
@@ -466,7 +569,10 @@ export class Simulation {
       s.pos = { ...pier.berth.pos }; s.yaw = pier.berth.yaw; s.vel = v3(); s.yawRate = 0;
       s.moored = { cityId: city.id, pier: pierIdx, yaw: pier.berth.yaw };
       s.hull = Math.max(s.hull, 0.5);
-      s.gas.envelope = Math.max(s.gas.envelope, 11000);
+      s.balloon.damage = Math.min(s.balloon.damage, 0.3);
+      s.balloon.temp = Math.max(s.balloon.temp, 80);
+      s.balloon.fuel = Math.max(s.balloon.fuel, 40);
+      s.controls.pilotLit = true;
       const fee = Math.min(p.money, 25);
       p.money -= fee;
       this.log(p, `Remorqué jusqu'à ${city.name}, -${fee} c.`);
@@ -475,8 +581,9 @@ export class Simulation {
       s.boiler.damage = 0;
       s.controls.throttle = 0; s.controls.reverser = 0;
       this.phys.setShipPose(s.id, s.pos, s.yaw);
-      p.pos = localToWorld(v3(0, 0.05, -7.3), s.pos, s.yaw);
-      p.yaw = s.yaw;
+      const spawn = this.quartersSpawn(s);
+      p.pos = spawn.pos;
+      p.yaw = spawn.yaw;
       p.onShip = s.id;
     }
     p.velY = 0; p.choke = 0;

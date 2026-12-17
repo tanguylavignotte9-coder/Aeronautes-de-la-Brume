@@ -8,14 +8,29 @@ import type { WorldDef, PierDef } from './worldGen';
  * Simulation systémique du dirigeable :
  *  charbon -> foyer -> chaudière (eau, température, pression de saturation) -> vapeur
  *  vapeur -> machine (régulateur, levier de marche) -> hélices -> poussée
- *  vapeur -> injecteur (eau du réservoir) / compresseur (gaz) / sifflet / soupape de sûreté
- *  gaz (ballon / réservoir) + lest + masse embarquée -> portance -> altitude
- *  brume toxique -> corrosion de la coque et fuite du ballon
+ *  vapeur -> alternateur -> accumulateurs -> éclairage de bord
+ *  vapeur -> injecteur (eau du réservoir) / sifflet / soupape de sûreté
+ *  gaz des brûleurs -> veilleuse / brûleur régulateur / gros brûleur -> air chaud du ballon
+ *  air chaud (moins dense que l'air ambiant) + lest + masse embarquée -> portance -> altitude
+ *  brume toxique -> corrosion de la coque et de l'enveloppe
  */
 export const COAL_HEAT_KJ = 26000;
 const LATENT_KJ = 2100;
-const LIFT_PER_M3 = 1.02; // kg de portance par m³ au niveau de la brume
 const SAFETY_BAR = 12;
+
+/** Ballon : volume « effectif » (m³), capacité thermique (kJ/K), pertes (kW/K). */
+export const BALLOON = {
+  volume: 42000,
+  heatCap: 1100,
+  loss: 7,
+  ventLoss: 40,
+  pilotKW: 30,
+  regKW: 900,
+  mainKW: 2400,
+  /** Énergie utile par kg de gaz brûlé (kJ) — rendement compris. */
+  fuelKJ: 6000,
+  maxSafe: 120,
+};
 
 /** Pression de vapeur saturante (bar absolus) — équation d'Antoine. */
 export function saturationBar(tempC: number): number {
@@ -23,16 +38,35 @@ export function saturationBar(tempC: number): number {
   return Math.pow(10, 8.14019 - 1810.94 / (244.485 + tempC)) / 750.06;
 }
 
-export const airDensityFactor = (y: number) => Math.exp(-(y - FOG_TOP) / 1800);
+/** Densité de l'air (kg/m³) selon l'altitude. */
+export const airDensity = (y: number) => 1.225 * Math.exp(-(y - FOG_TOP) / 2500);
+
+/** Température ambiante (°C) : cycle jour/nuit et gradient d'altitude. */
+export function ambientTemp(world: WorldState, y: number): number {
+  const h = world.hours % 24;
+  return 13 + 5 * Math.sin(((h - 9) / 24) * Math.PI * 2) - 0.0065 * (y - FOG_TOP);
+}
+
+/** Portance (kg) d'un ballon à air chaud. */
+export function balloonLift(s: ShipState, world: WorldState): number {
+  const ta = ambientTemp(world, s.pos.y) + 273.15;
+  const te = s.balloon.temp + 273.15;
+  return Math.max(0, BALLOON.volume * airDensity(s.pos.y) * (1 - ta / te) * (1 - s.balloon.damage * 0.5));
+}
 
 export function newShip(id: string, name: string, pos: Vec3, yaw: number, isAI: boolean): ShipState {
   return {
     id, name, isAI, pos: { ...pos }, vel: v3(), yaw, yawRate: 0, pitch: 0, roll: 0,
-    controls: { rudder: 0, throttle: 0, reverser: 0, gasValve: 0, ventValve: 0, ballastValve: 0, damper: 0.3, injector: 0, compressor: 0, doorOpen: false, lantern: false, whistle: 0 },
+    controls: {
+      rudder: 0, throttle: 0, reverser: 0, pilotLit: true, burnerReg: 0.45, burnerMain: 0, ventValve: 0, ballastValve: 0,
+      damper: 0.3, injector: 0, alternator: 0.3, doorOpen: false, lights: true, chestOpen: false, whistle: 0,
+      blast: false, ventPull: false, ballastPull: false,
+    },
     fire: { coal: 6, temp: 520, lit: true },
     boiler: { water: 300, temp: 150, pressure: saturationBar(150) - 1, damage: 0, safetyOpen: false },
     engine: { rpm: 0, crank: 0 },
-    gas: { envelope: 11550, tank: 3200 },
+    balloon: { temp: 80, fuel: 220, damage: 0, heatKW: 0 },
+    electric: { charge: 0.75, gen: 0, lit: true },
     tanks: { coal: 320, water: 700, ballast: 900 },
     hull: 1,
     moored: null,
@@ -42,7 +76,7 @@ export function newShip(id: string, name: string, pos: Vec3, yaw: number, isAI: 
 }
 
 export function shipMass(s: ShipState, crates: Record<string, CrateState>, extra = 0): number {
-  let m = SHIP.dryMass + s.tanks.coal + s.tanks.water + s.tanks.ballast + s.boiler.water + s.fire.coal + extra;
+  let m = SHIP.dryMass + s.tanks.coal + s.tanks.water + s.tanks.ballast + s.boiler.water + s.fire.coal + s.balloon.fuel + extra;
   for (const id of s.cargoSlots) if (id && crates[id]) m += crates[id].mass;
   return m;
 }
@@ -85,12 +119,12 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
   const injectorOn = c.injector > 0 && gauge > 1.2 && s.tanks.water > 0;
   const feed = injectorOn ? Math.min(c.injector * 1.4, s.tanks.water / dt) : 0;
   const injectorSteam = injectorOn ? c.injector * 0.06 : 0;
-  const compSteam = c.compressor * 0.22 * flowK;
+  const altSteam = c.alternator * 0.05 * flowK;
   const whistleSteam = c.whistle > 0 ? 0.12 * flowK : 0;
   if (b.safetyOpen) { if (gauge < SAFETY_BAR - 0.6) b.safetyOpen = false; }
   else if (gauge > SAFETY_BAR) b.safetyOpen = true;
   const safetySteam = b.safetyOpen ? 0.5 + (gauge - SAFETY_BAR + 0.6) * 0.6 : 0;
-  let steam = engineSteam + injectorSteam + compSteam + whistleSteam + safetySteam;
+  let steam = engineSteam + injectorSteam + altSteam + whistleSteam + safetySteam;
   steam = Math.min(steam, Math.max(0, b.water - 1) / dt);
   s.steamFlow = steam;
 
@@ -111,30 +145,47 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
   s.engine.rpm += (targetRpm - s.engine.rpm) * dt * 0.6;
   s.engine.crank = (s.engine.crank + s.engine.rpm * dt * 14) % (Math.PI * 2);
 
-  // ---------- Gaz & lest ----------
-  const g = s.gas;
-  const toEnv = Math.min(c.gasValve * 30 * dt, g.tank, SHIP.caps.envelope - g.envelope);
-  g.tank -= toEnv; g.envelope += toEnv;
-  g.envelope = Math.max(0, g.envelope - c.ventValve * 40 * dt);
-  const comp = Math.min(compSteam > 0 ? (compSteam / 0.22) * 22 * dt * Math.min(1, gauge / 5) : 0, g.envelope, SHIP.caps.tank - g.tank);
-  g.envelope -= comp; g.tank += comp;
-  s.tanks.ballast = Math.max(0, s.tanks.ballast - c.ballastValve * 60 * dt);
+  // ---------- Alternateur & éclairage ----------
+  const e = s.electric;
+  e.gen = altSteam > 0 ? (altSteam / 0.05) * 0.012 * Math.min(1, gauge / 4) : 0;
+  const drain = c.lights ? 0.0035 : 0.0003;
+  e.charge = clamp(e.charge + (e.gen - drain) * dt, 0, 1);
+  e.lit = c.lights && e.charge > 0.02;
+
+  // ---------- Brûleurs & ballon (montgolfière) ----------
+  const bl = s.balloon;
+  if (bl.fuel <= 0 && c.pilotLit) { c.pilotLit = false; ctx.emit('cough', localToWorld(SHIP.burner, s.pos, s.yaw)); }
+  const main = Math.max(c.burnerMain, c.blast ? 1 : 0);
+  const fired = c.pilotLit && bl.fuel > 0;
+  const burnerKW = fired ? BALLOON.pilotKW + BALLOON.regKW * c.burnerReg + BALLOON.mainKW * main : 0;
+  bl.heatKW = burnerKW;
+  bl.fuel = Math.max(0, bl.fuel - (burnerKW / BALLOON.fuelKJ) * dt);
+  const ta = ambientTemp(ctx.world, s.pos.y);
+  const vent = Math.max(c.ventValve, c.ventPull ? 1 : 0);
+  const lossBalloon = (BALLOON.loss * (1 + bl.damage) + BALLOON.ventLoss * vent) * (bl.temp - ta);
+  bl.temp += ((burnerKW - lossBalloon) / BALLOON.heatCap) * dt;
+  bl.temp = Math.max(ta, bl.temp);
+  if (bl.temp > BALLOON.maxSafe) bl.damage = clamp(bl.damage + (bl.temp - BALLOON.maxSafe) * 0.0015 * dt, 0, 1);
+
+  // ---------- Lest ----------
+  const ballast = Math.max(c.ballastValve, c.ballastPull ? 1 : 0);
+  s.tanks.ballast = Math.max(0, s.tanks.ballast - ballast * 60 * dt);
   c.whistle = Math.max(0, c.whistle - dt);
 
   // ---------- Brume corrosive ----------
   const gondolaDepth = FOG_TOP - (s.pos.y - 0.5);
   if (gondolaDepth > 0) s.hull = Math.max(0, s.hull - 0.006 * Math.min(3, 0.5 + gondolaDepth / 5) * dt);
   const envDepth = FOG_TOP - (s.pos.y + SHIP.envelope.y - SHIP.envelope.radius);
-  if (envDepth > 0) g.envelope = Math.max(0, g.envelope - 4 * Math.min(4, envDepth / 3) * dt);
-  // une coque abîmée fuit
-  if (s.hull < 0.6) g.envelope = Math.max(0, g.envelope - (0.6 - s.hull) * 6 * dt);
+  if (envDepth > 0) bl.damage = clamp(bl.damage + 0.004 * Math.min(4, envDepth / 3) * dt, 0, 1);
+  // une coque très abîmée laisse passer la brume jusqu'à l'enveloppe
+  if (s.hull < 0.3) bl.damage = clamp(bl.damage + (0.3 - s.hull) * 0.002 * dt, 0, 1);
 }
 
 export function stepShipMotion(s: ShipState, ctx: ShipStepCtx) {
   const dt = DT;
   const mass = shipMass(s, ctx.world.crates, ctx.passengers);
   s.mass = mass;
-  s.lift = s.gas.envelope * LIFT_PER_M3 * airDensityFactor(s.pos.y);
+  s.lift = balloonLift(s, ctx.world);
 
   if (s.moored) {
     const pier = mooringPier(ctx.def, s.moored.cityId, s.moored.pier);

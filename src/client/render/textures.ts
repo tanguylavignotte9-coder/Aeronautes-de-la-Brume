@@ -166,6 +166,39 @@ export function plaqueTexture(text: string, bg = '#8a6a2e', fg = '#1d1408'): THR
 }
 
 /** Cadran d'instrument. */
+/** Plaque à deux lignes : nom de la commande + mode d'emploi. */
+export function plaque2Texture(label: string, hint: string, bg = '#8a6a2e', fg = '#1d1408'): THREE.CanvasTexture {
+  const [c, g] = canvas(320, 112);
+  g.fillStyle = bg; g.fillRect(0, 0, 320, 112);
+  g.strokeStyle = 'rgba(0,0,0,0.5)'; g.lineWidth = 5; g.strokeRect(4, 4, 312, 104);
+  g.fillStyle = 'rgba(255,230,170,0.22)'; g.fillRect(8, 8, 304, 12);
+  g.fillStyle = fg; g.textAlign = 'center'; g.textBaseline = 'middle';
+  let size = 34;
+  g.font = `bold ${size}px Georgia, serif`;
+  while (g.measureText(label).width > 280 && size > 14) { size -= 2; g.font = `bold ${size}px Georgia, serif`; }
+  g.fillText(label, 160, 42);
+  size = 22;
+  g.font = `italic ${size}px Georgia, serif`;
+  while (g.measureText(hint).width > 290 && size > 11) { size -= 1; g.font = `italic ${size}px Georgia, serif`; }
+  g.fillText(hint, 160, 82);
+  g.fillStyle = '#2b2010';
+  for (const [x, y] of [[14, 14], [306, 14], [14, 98], [306, 98]]) { g.beginPath(); g.arc(x, y, 3.5, 0, Math.PI * 2); g.fill(); }
+  return tex(c, false);
+}
+
+/** Plaque de texte libre (plusieurs lignes, gravure sur laiton). */
+export function noticeTexture(title: string, lines: string[], w = 512, h = 400, bg = '#9a7a3a'): THREE.CanvasTexture {
+  const [c, g] = canvas(w, h);
+  g.fillStyle = bg; g.fillRect(0, 0, w, h);
+  g.strokeStyle = 'rgba(0,0,0,0.5)'; g.lineWidth = 6; g.strokeRect(5, 5, w - 10, h - 10);
+  g.fillStyle = '#1d1408'; g.textAlign = 'left'; g.textBaseline = 'alphabetic';
+  g.font = 'bold 30px Georgia, serif'; g.fillText(title, 22, 44, w - 44);
+  const lh = Math.min(30, (h - 70) / Math.max(1, lines.length));
+  g.font = `${Math.round(lh * 0.78)}px Georgia, serif`;
+  lines.forEach((l, i) => g.fillText(l, 22, 78 + i * lh, w - 44));
+  return tex(c, false);
+}
+
 export function dialTexture(label: string, min: number, max: number, step: number, opts: { red?: number; unit?: string; start?: number; sweep?: number } = {}): THREE.CanvasTexture {
   const [c, g] = canvas(256, 256);
   const start = opts.start ?? Math.PI * 0.75, sweep = opts.sweep ?? Math.PI * 1.5;

@@ -2,7 +2,7 @@ import type { WorldDef, CityDef } from './worldGen';
 import type { WorldState, CrateState } from './state';
 import type { Rng } from '../rng';
 
-export const GAS_PRICE = 0.03;   // couronnes / m³
+export const GAS_PRICE = 0.12;   // couronnes / kg de gaz de brûleur
 export const WATER_PRICE = 0.004; // couronnes / kg
 
 export function cityById(def: WorldDef, id: string): CityDef {

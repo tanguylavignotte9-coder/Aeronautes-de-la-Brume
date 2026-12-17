@@ -2,119 +2,221 @@ import type { Vec3 } from '../math';
 
 /**
  * Plan du dirigeable (repère local : x = tribord, y = haut, z = arrière ; l'avant est -Z).
- * Partagé entre la simulation (collisions, interactions) et le rendu (maillages),
- * pour que ce que l'on voit soit exactement ce qui est simulé.
+ * Partagé entre la simulation (collisions, interactions) et le rendu (maillages) :
+ * ce que l'on voit est exactement ce qui est simulé.
+ *
+ *  z -10.5 .. -5.4  poste de pilotage (barre + pupitres en arc)
+ *  z  -5.4 ..  2.4  pont de chargement, écoutille vers les quartiers (sous le pont)
+ *  z   2.4 .. 10.5  chaufferie : soute, foyer/chaudière, alternateur, machine
+ *  au-dessus        ballon chauffé par les brûleurs (montgolfière)
  */
-export interface BoxDef { c: Vec3; h: Vec3 } // centre, demi-dimensions
+export interface BoxDef { c: Vec3; h: Vec3; yaw?: number } // centre, demi-dimensions, rotation (rad)
 
 export const SHIP = {
-  halfWidth: 3.5,
-  halfLength: 12,
+  halfWidth: 3.3,
+  halfLength: 10.5,
   deckThickness: 0.3,
   railHeight: 1.1,
-  /** Ouvertures dans le bastingage (z min/max), des deux côtés. */
-  gangway: { z0: 1.8, z1: 3.4 },
-  bridgeBackZ: -6,
+  /** Passerelles d'embarquement (z min/max), des deux côtés. */
+  gangway: { z0: 0.3, z1: 1.9 },
+  lowerDeckY: -2.5,
   roofY: 2.6,
-  envelope: { y: 11.5, z: 0, radius: 7, halfLength: 20 },
-  dryMass: 9000,
-  caps: { coal: 500, water: 1000, ballast: 1200, boilerWater: 400, envelope: 15000, tank: 5000 },
+  envelope: { y: 12.5, z: 0, radius: 8, halfLength: 17 },
+  burner: { x: 0, y: 3.9, z: -1.0 },
+  standPoint: { x: 0, y: 0, z: -6.45 },
+  dryMass: 6900,
+  caps: { coal: 450, water: 700, ballast: 900, boilerWater: 400, fuel: 300 },
 };
 
-const W = SHIP.halfWidth, L = SHIP.halfLength, RH = SHIP.railHeight / 2;
-const g0 = SHIP.gangway.z0, g1 = SHIP.gangway.z1;
-
-function seg(x: number, za: number, zb: number, h = RH): BoxDef {
-  return { c: { x, y: h, z: (za + zb) / 2 }, h: { x: 0.05, y: h, z: (zb - za) / 2 } };
+/** Contour du pont vu de dessus (demi-coque tribord, de la proue à la poupe). */
+export const DECK_OUTLINE: [number, number][] = [
+  [0, -10.5], [1.4, -9.7], [2.5, -8.3], [3.1, -6.6], [3.3, -4.8], [3.3, 7.2], [3.0, 8.9], [2.3, 10.0], [1.2, 10.5],
+];
+/** Contour complet (sens horaire vu de dessus). */
+export function fullOutline(): [number, number][] {
+  const right = DECK_OUTLINE;
+  const left = [...DECK_OUTLINE].reverse().map(([x, z]) => [-x, z] as [number, number]).filter(([x]) => x !== 0);
+  return [...right, ...left];
 }
 
-/** Collisions solides du pont (pour le personnage). */
-export const SHIP_COLLIDERS: BoxDef[] = [
-  { c: { x: 0, y: -0.15, z: 0 }, h: { x: W, y: 0.15, z: L } }, // pont
-  // bastingages bâbord / tribord, avec passerelles
-  seg(-W + 0.05, -L, g0), seg(-W + 0.05, g1, L),
-  seg(W - 0.05, -L, g0), seg(W - 0.05, g1, L),
-  { c: { x: 0, y: RH, z: -L + 0.05 }, h: { x: W, y: RH, z: 0.05 } },
-  { c: { x: 0, y: RH, z: L - 0.05 }, h: { x: W, y: RH, z: 0.05 } },
-  // cloison arrière de la passerelle de commandement, avec porte
-  { c: { x: -(W + 0.7) / 2, y: 1.3, z: -6 }, h: { x: (W - 0.7) / 2, y: 1.3, z: 0.06 } },
-  { c: { x: (W + 0.7) / 2, y: 1.3, z: -6 }, h: { x: (W - 0.7) / 2, y: 1.3, z: 0.06 } },
-  { c: { x: 0, y: 2.45, z: -6 }, h: { x: 0.7, y: 0.15, z: 0.06 } },
-  // toit de la passerelle
-  { c: { x: 0, y: 2.65, z: -9 }, h: { x: W, y: 0.05, z: 3.05 } },
-  // pupitre
-  { c: { x: 0, y: 0.5, z: -11.3 }, h: { x: 3.0, y: 0.5, z: 0.35 } },
-  // couchette & bureau
-  { c: { x: -2.4, y: 0.3, z: -6.55 }, h: { x: 1.0, y: 0.3, z: 0.45 } },
-  { c: { x: 2.6, y: 0.4, z: -6.45 }, h: { x: 0.7, y: 0.4, z: 0.35 } },
-  // salle des machines
-  { c: { x: 0, y: 1.25, z: 8.2 }, h: { x: 1.15, y: 1.25, z: 2.6 } },   // chaudière
-  { c: { x: -2.3, y: 0.55, z: 5.2 }, h: { x: 0.85, y: 0.55, z: 0.8 } }, // soute à charbon
-  { c: { x: 2.5, y: 0.8, z: 8.5 }, h: { x: 0.7, y: 0.8, z: 1.6 } },   // réservoir d'eau
-  { c: { x: -2.5, y: 0.6, z: 8.6 }, h: { x: 0.6, y: 0.6, z: 1.0 } },  // compresseur
-  { c: { x: 0, y: 0.8, z: 11.3 }, h: { x: 1.6, y: 0.8, z: 0.55 } },  // machine à vapeur
-];
+/** Écoutille et escalier vers les quartiers. */
+/** zOpen : bord avant de l'ouverture, en avant du pied de l'escalier pour laisser passer la tête. */
+export const HATCH = { x0: 1.95, x1: 2.8, zTop: -1.8, zBottom: -4.7, zOpen: -5.2, steps: 10 };
+
+const RH = SHIP.railHeight / 2;
+const box = (cx: number, cy: number, cz: number, hx: number, hy: number, hz: number, yaw = 0): BoxDef => ({ c: { x: cx, y: cy, z: cz }, h: { x: hx, y: hy, z: hz }, yaw });
+const span = (a: number, b: number) => [(a + b) / 2, (b - a) / 2] as const;
+
+/** Bastingage le long d'un segment (x1,z1)-(x2,z2). */
+function railSeg(x1: number, z1: number, x2: number, z2: number): BoxDef {
+  const len = Math.hypot(x2 - x1, z2 - z1);
+  const yaw = Math.atan2(x2 - x1, z2 - z1); // axe local z le long du segment
+  return box((x1 + x2) / 2, RH, (z1 + z2) / 2, 0.05, RH, len / 2, yaw);
+}
+
+function buildColliders(): BoxDef[] {
+  const out: BoxDef[] = [];
+  const T = 0.15;
+  const H = HATCH;
+  // --- pont (troué par l'écoutille) ---
+  const [zA, hzA] = span(H.zOpen, 7.2);
+  const [xA, hxA] = span(-3.3, H.x0);
+  out.push(box(xA, -T, zA, hxA, T, hzA));
+  const [zB, hzB] = span(H.zTop, 7.2);
+  const [xB, hxB] = span(H.x0, 3.3);
+  out.push(box(xB, -T, zB, hxB, T, hzB));
+  out.push(box((H.x1 + 3.3) / 2, -T, (H.zOpen + H.zTop) / 2, (3.3 - H.x1) / 2, T, (H.zTop - H.zOpen) / 2));
+  out.push(box(0, -T, (-6.6 + H.zOpen) / 2, 3.05, T, (H.zOpen + 6.6) / 2));
+  out.push(box(0, -T, (-8.3 - 6.6) / 2, 2.4, T, 0.85));
+  out.push(box(0, -T, (-9.7 - 8.3) / 2, 1.3, T, 0.7));
+  out.push(box(0, -T, (7.2 + 8.9) / 2, 2.9, T, 0.85));
+  out.push(box(0, -T, (8.9 + 10.3) / 2, 2.1, T, 0.7));
+  // --- bastingages le long du contour, avec passerelles ---
+  for (const side of [1, -1]) {
+    for (let i = 0; i < DECK_OUTLINE.length - 1; i++) {
+      const [x1, z1] = DECK_OUTLINE[i], [x2, z2] = DECK_OUTLINE[i + 1];
+      if (x1 === 3.3 && x2 === 3.3) {
+        out.push(railSeg(side * x1, z1, side * x2, SHIP.gangway.z0));
+        out.push(railSeg(side * x1, SHIP.gangway.z1, side * x2, z2));
+      } else out.push(railSeg(side * x1, z1, side * x2, z2));
+    }
+  }
+  out.push(railSeg(-1.2, 10.5, 1.2, 10.5));
+  // garde-corps de l'écoutille
+  out.push(railSeg(H.x0, H.zOpen, H.x0, H.zTop + 0.05));
+  out.push(railSeg(H.x0, H.zOpen, 3.3, H.zOpen));
+  // --- escalier ---
+  const tread = (H.zTop - H.zBottom) / H.steps;
+  const rise = -SHIP.lowerDeckY / H.steps;
+  for (let i = 1; i <= H.steps; i++) {
+    const top = -rise * i;
+    const z1 = H.zTop - tread * (i - 1), z0 = H.zTop - tread * i;
+    out.push(box((H.x0 + 2.8) / 2, (top + SHIP.lowerDeckY - 0.2) / 2, (z0 + z1) / 2, (2.8 - H.x0) / 2, (top - SHIP.lowerDeckY + 0.2) / 2, (z1 - z0) / 2));
+  }
+  // --- quartiers sous le pont ---
+  const LY = SHIP.lowerDeckY;
+  out.push(box(0, LY - 0.15, -2.2, 2.8, 0.15, 4.05));          // plancher
+  out.push(box(-2.8, LY + 1.2, -2.2, 0.06, 1.2, 4.05));        // cloisons
+  out.push(box(2.8, LY + 1.2, -2.2, 0.06, 1.2, 4.05));
+  out.push(box(0, LY + 1.2, -6.25, 2.8, 1.2, 0.06));
+  out.push(box(0, LY + 1.2, 1.85, 2.8, 1.2, 0.06));
+  out.push(box(-2.15, LY + 0.25, -5.2, 0.55, 0.25, 0.95));     // lit
+  out.push(box(-2.2, LY + 0.25, -3.75, 0.5, 0.25, 0.3));       // coffre
+  out.push(box(0.6, LY + 0.4, -5.9, 0.65, 0.4, 0.3));          // bureau
+  // --- poste de pilotage ---
+  out.push(box(0, 0.5, -8.15, 1.15, 0.5, 0.25));               // pupitre central
+  out.push(box(-1.85, 0.5, -7.45, 0.8, 0.5, 0.25, 0.75));      // pupitre bâbord (ballon)
+  out.push(box(1.85, 0.5, -7.45, 0.8, 0.5, 0.25, -0.75));      // pupitre tribord (propulsion)
+  out.push(box(0, 1.25, -8.37, 1.15, 0.25, 0.03));             // tableau des instruments
+  out.push(box(0, 0.45, -7.3, 0.1, 0.45, 0.1));                // fût de la barre
+  out.push(box(0, SHIP.roofY + 0.05, -7.4, 2.9, 0.05, 1.95));   // toit
+  // --- chaufferie ---
+  out.push(box(0, 1.15, 6.6, 1.1, 1.15, 1.95));                // foyer + chaudière
+  out.push(box(-2.3, 0.55, 3.2, 0.8, 0.55, 0.6));              // soute à charbon
+  out.push(box(2.35, 0.45, 3.2, 0.55, 0.45, 0.5));             // alternateur
+  out.push(box(0, 0.7, 9.4, 1.5, 0.7, 0.6));                   // machine
+  out.push(box(-2.45, 0.75, 8.0, 0.35, 0.75, 0.35));           // bouteilles de gaz
+  out.push(box(2.45, 0.75, 8.0, 0.35, 0.75, 0.35));
+  return out;
+}
+export const SHIP_COLLIDERS: BoxDef[] = buildColliders();
+
+/* ------------------------------------------------------------------ */
+/* Commandes et objets interactifs                                     */
+/* ------------------------------------------------------------------ */
 
 export type ShipControlKind =
-  | 'helm' | 'throttle' | 'reverser' | 'gasValve' | 'ventValve' | 'ballastValve'
-  | 'mooring' | 'whistle' | 'lantern' | 'bunk' | 'ledger'
-  | 'furnace' | 'coalBunker' | 'damper' | 'injector' | 'compressor';
+  | 'helm' | 'throttle' | 'reverser' | 'mooring' | 'lights' | 'whistle'
+  | 'pilotLight' | 'burnerReg' | 'burnerMain' | 'ventValve' | 'ballastValve'
+  | 'furnace' | 'coalBunker' | 'damper' | 'injector' | 'alternator'
+  | 'bunk' | 'chest' | 'ledger';
+
+export type ContinuousKey = 'rudder' | 'throttle' | 'burnerReg' | 'burnerMain' | 'ventValve' | 'ballastValve' | 'damper' | 'injector' | 'alternator';
 
 export interface ShipControlDef {
   kind: ShipControlKind;
   pos: Vec3;
+  /** Orientation de la face avant (rad, autour de Y) : vers où regarde la commande. */
+  facing: number;
   radius: number;
   label: string;
-  /** Commande continue (ajustée en maintenant un clic / molette). */
-  continuous?: { key: 'rudder' | 'throttle' | 'gasValve' | 'ventValve' | 'ballastValve' | 'damper' | 'injector' | 'compressor'; min: number; max: number; rate: number };
+  hint: string;
+  /** 'drag' : maintenir le clic et déplacer la souris ; 'click' : action ponctuelle. */
+  interaction: 'drag' | 'click';
+  /** Axe de la souris pour le glissé : 'x' (gauche/droite) ou 'y' (haut/bas). */
+  axis?: 'x' | 'y';
+  continuous?: { key: ContinuousKey; min: number; max: number };
+  model: 'wheel' | 'lever' | 'switch' | 'cord' | 'helm' | 'none';
+  /** Plaque : décalages (vers le bas, vers l'avant) depuis la commande. */
+  plaque?: { down: number; out: number; w?: number };
 }
 
+/** Position sur le dessus d'un pupitre incliné (u : le long du pupitre). */
+function onConsole(cx: number, cz: number, yaw: number, u: number, y = 1.12): Vec3 {
+  return { x: cx + Math.cos(yaw) * u + Math.sin(yaw) * 0.05, y, z: cz - Math.sin(yaw) * u + Math.cos(yaw) * 0.05 };
+}
+const LEFT = { x: -1.85, z: -7.45, yaw: 0.75 }, RIGHT = { x: 1.85, z: -7.45, yaw: -0.75 };
+const CONSOLE_PLAQUE = { down: 0.3, out: 0.21, w: 0.28 };
+
 export const SHIP_CONTROLS: ShipControlDef[] = [
-  { kind: 'helm', pos: { x: 0, y: 1.15, z: -9.2 }, radius: 0.55, label: 'GOUVERNAIL', continuous: { key: 'rudder', min: -1, max: 1, rate: 0.6 } },
-  { kind: 'throttle', pos: { x: 0.75, y: 1.15, z: -11.0 }, radius: 0.22, label: 'RÉGULATEUR', continuous: { key: 'throttle', min: 0, max: 1, rate: 0.35 } },
-  { kind: 'reverser', pos: { x: -0.75, y: 1.15, z: -11.0 }, radius: 0.22, label: 'MARCHE' },
-  { kind: 'gasValve', pos: { x: -1.6, y: 1.1, z: -11.05 }, radius: 0.2, label: 'GAZ → BALLON', continuous: { key: 'gasValve', min: 0, max: 1, rate: 0.5 } },
-  { kind: 'ventValve', pos: { x: -2.3, y: 1.1, z: -11.05 }, radius: 0.2, label: 'PURGE BALLON', continuous: { key: 'ventValve', min: 0, max: 1, rate: 0.5 } },
-  { kind: 'ballastValve', pos: { x: 1.6, y: 1.1, z: -11.05 }, radius: 0.2, label: 'LEST', continuous: { key: 'ballastValve', min: 0, max: 1, rate: 0.5 } },
-  { kind: 'mooring', pos: { x: 2.35, y: 1.15, z: -11.0 }, radius: 0.22, label: 'AMARRES' },
-  { kind: 'whistle', pos: { x: 0.45, y: 2.2, z: -9.9 }, radius: 0.2, label: 'SIFFLET' },
-  { kind: 'lantern', pos: { x: 3.2, y: 1.5, z: -9.0 }, radius: 0.2, label: 'FANAL' },
-  { kind: 'bunk', pos: { x: -2.4, y: 0.7, z: -6.55 }, radius: 0.6, label: 'COUCHETTE' },
-  { kind: 'ledger', pos: { x: 2.6, y: 0.85, z: -6.45 }, radius: 0.35, label: 'LIVRE DE BORD' },
-  { kind: 'furnace', pos: { x: 0, y: 0.75, z: 5.55 }, radius: 0.35, label: 'FOYER' },
-  { kind: 'coalBunker', pos: { x: -2.3, y: 1.15, z: 5.2 }, radius: 0.6, label: 'CHARBON' },
-  { kind: 'damper', pos: { x: -0.75, y: 0.45, z: 5.6 }, radius: 0.18, label: 'TIRAGE', continuous: { key: 'damper', min: 0, max: 1, rate: 0.5 } },
-  { kind: 'injector', pos: { x: 0.9, y: 1.25, z: 5.6 }, radius: 0.18, label: 'INJECTEUR', continuous: { key: 'injector', min: 0, max: 1, rate: 0.5 } },
-  { kind: 'compressor', pos: { x: -2.5, y: 1.35, z: 7.7 }, radius: 0.2, label: 'COMPRESSEUR', continuous: { key: 'compressor', min: 0, max: 1, rate: 0.5 } },
+  { kind: 'helm', pos: { x: 0, y: 1.05, z: -7.3 }, facing: 0, radius: 0.34, label: 'BARRE', hint: 'E : prendre le poste', interaction: 'drag', axis: 'x', continuous: { key: 'rudder', min: -1, max: 1 }, model: 'helm', plaque: { down: 0.55, out: 0.11, w: 0.3 } },
+  // pupitre bâbord : ballon
+  { kind: 'pilotLight', pos: onConsole(LEFT.x, LEFT.z, LEFT.yaw, -0.6), facing: LEFT.yaw, radius: 0.12, label: 'VEILLEUSE', hint: 'Flamme pilote', interaction: 'click', model: 'switch', plaque: CONSOLE_PLAQUE },
+  { kind: 'burnerReg', pos: onConsole(LEFT.x, LEFT.z, LEFT.yaw, -0.3, 1.15), facing: LEFT.yaw, radius: 0.14, label: 'BRÛLEUR RÉGUL.', hint: 'Chauffe continue', interaction: 'drag', axis: 'x', continuous: { key: 'burnerReg', min: 0, max: 1 }, model: 'wheel', plaque: CONSOLE_PLAQUE },
+  { kind: 'burnerMain', pos: onConsole(LEFT.x, LEFT.z, LEFT.yaw, 0.0), facing: LEFT.yaw, radius: 0.13, label: 'GROS BRÛLEUR', hint: 'Coup de chauffe', interaction: 'drag', axis: 'y', continuous: { key: 'burnerMain', min: 0, max: 1 }, model: 'lever', plaque: CONSOLE_PLAQUE },
+  { kind: 'ventValve', pos: onConsole(LEFT.x, LEFT.z, LEFT.yaw, 0.3), facing: LEFT.yaw, radius: 0.13, label: 'SOUPAPE BALLON', hint: 'Air chaud : descendre', interaction: 'drag', axis: 'y', continuous: { key: 'ventValve', min: 0, max: 1 }, model: 'lever', plaque: CONSOLE_PLAQUE },
+  { kind: 'ballastValve', pos: onConsole(LEFT.x, LEFT.z, LEFT.yaw, 0.6, 1.15), facing: LEFT.yaw, radius: 0.14, label: 'LEST', hint: 'Vidange : monter', interaction: 'drag', axis: 'x', continuous: { key: 'ballastValve', min: 0, max: 1 }, model: 'wheel', plaque: CONSOLE_PLAQUE },
+  // pupitre tribord : propulsion
+  { kind: 'throttle', pos: onConsole(RIGHT.x, RIGHT.z, RIGHT.yaw, -0.6), facing: RIGHT.yaw, radius: 0.13, label: 'RÉGULATEUR', hint: 'Vapeur aux hélices', interaction: 'drag', axis: 'y', continuous: { key: 'throttle', min: 0, max: 1 }, model: 'lever', plaque: CONSOLE_PLAQUE },
+  { kind: 'reverser', pos: onConsole(RIGHT.x, RIGHT.z, RIGHT.yaw, -0.3), facing: RIGHT.yaw, radius: 0.13, label: 'MARCHE', hint: 'Avant · Neutre · Arrière', interaction: 'drag', axis: 'y', model: 'lever', plaque: CONSOLE_PLAQUE },
+  { kind: 'mooring', pos: onConsole(RIGHT.x, RIGHT.z, RIGHT.yaw, 0.0), facing: RIGHT.yaw, radius: 0.13, label: 'AMARRES', hint: 'Près d\'un ponton, arrêté', interaction: 'click', model: 'lever', plaque: CONSOLE_PLAQUE },
+  { kind: 'lights', pos: onConsole(RIGHT.x, RIGHT.z, RIGHT.yaw, 0.3), facing: RIGHT.yaw, radius: 0.12, label: 'ÉCLAIRAGE', hint: 'Lumières de bord', interaction: 'click', model: 'switch', plaque: CONSOLE_PLAQUE },
+  { kind: 'whistle', pos: { x: 0.55, y: 2.05, z: -6.9 }, facing: 0, radius: 0.13, label: 'SIFFLET', hint: 'Tirer', interaction: 'click', model: 'cord', plaque: { down: -0.33, out: -0.02 } },
+  // chaufferie (faces tournées vers l'avant du navire)
+  { kind: 'furnace', pos: { x: 0, y: 0.75, z: 4.6 }, facing: Math.PI, radius: 0.32, label: 'FOYER', hint: 'Charbon · porte · allumer', interaction: 'click', model: 'none', plaque: { down: -0.48, out: 0.02 } },
+  { kind: 'damper', pos: { x: -0.8, y: 0.6, z: 4.55 }, facing: Math.PI, radius: 0.14, label: 'TIRAGE', hint: 'Air du foyer', interaction: 'drag', axis: 'y', continuous: { key: 'damper', min: 0, max: 1 }, model: 'lever', plaque: { down: 0.33, out: 0.08 } },
+  { kind: 'injector', pos: { x: 0.8, y: 0.95, z: 4.5 }, facing: Math.PI, radius: 0.15, label: 'INJECTEUR', hint: 'Eau → chaudière', interaction: 'drag', axis: 'x', continuous: { key: 'injector', min: 0, max: 1 }, model: 'wheel', plaque: { down: 0.27, out: 0.14 } },
+  { kind: 'coalBunker', pos: { x: -2.3, y: 1.2, z: 3.2 }, facing: Math.PI / 2, radius: 0.55, label: 'SOUTE À CHARBON', hint: 'Prendre une pelletée', interaction: 'click', model: 'none', plaque: { down: 0.55, out: 0.86 } },
+  { kind: 'alternator', pos: { x: 2.35, y: 1.07, z: 3.2 }, facing: -Math.PI / 2, radius: 0.15, label: 'ALTERNATEUR', hint: 'Vapeur → électricité', interaction: 'drag', axis: 'x', continuous: { key: 'alternator', min: 0, max: 1 }, model: 'wheel', plaque: { down: 0.6, out: 0.57 } },
+  // quartiers
+  { kind: 'bunk', pos: { x: -2.15, y: -1.95, z: -5.2 }, facing: Math.PI / 2, radius: 0.55, label: 'COUCHETTE', hint: 'Dormir (amarré)', interaction: 'click', model: 'none', plaque: { down: -0.55, out: -0.6 } },
+  { kind: 'chest', pos: { x: -2.2, y: -1.95, z: -3.75 }, facing: Math.PI / 2, radius: 0.4, label: 'COFFRE', hint: 'Ouvrir · fermer', interaction: 'click', model: 'none', plaque: { down: 0.3, out: 0.52 } },
+  { kind: 'ledger', pos: { x: 0.6, y: -1.66, z: -5.85 }, facing: 0, radius: 0.32, label: 'LIVRE DE BORD', hint: 'Comptes et journal', interaction: 'click', model: 'none', plaque: { down: 0.5, out: 0.36 } },
 ];
+
+export const controlDef = (kind: string) => SHIP_CONTROLS.find((c) => c.kind === kind);
 
 /** Emplacements de cargaison sur le pont (y = 0 : base de la caisse). */
 export const SHIP_CARGO_SLOTS: Vec3[] = [];
-for (const z of [-4.6, -3.0, -1.4, 0.2]) for (const x of [-1.4, 1.4]) SHIP_CARGO_SLOTS.push({ x, y: 0, z });
+for (const z of [-4.1, -2.6, -1.1]) for (const x of [-1.4, 1.2]) SHIP_CARGO_SLOTS.push({ x, y: 0, z });
 
 export const CRATE_SIZE = 1.1;
 
 /** Instruments (rendu uniquement). */
+const GX = (i: number) => -0.96 + i * 0.24;
 export const SHIP_GAUGES = {
-  altimeter: { x: -0.4, y: 1.45, z: -11.35 },
-  compass: { x: 0, y: 1.05, z: -10.95 },
-  airspeed: { x: 0.4, y: 1.45, z: -11.35 },
-  pressureRepeater: { x: 1.2, y: 1.45, z: -11.35 },
-  gasGauge: { x: -1.9, y: 1.45, z: -11.35 },
-  ballastGauge: { x: 1.9, y: 1.45, z: -11.35 },
-  clock: { x: 0, y: 2.2, z: -6.1 },
-  boilerPressure: { x: 0.45, y: 1.6, z: 5.62 },
-  waterGlass: { x: -0.45, y: 1.5, z: 5.62 },
-  fireTemp: { x: 0, y: 1.95, z: 5.62 },
+  altimeter: { x: GX(0), y: 1.25, z: -8.33 },
+  variometer: { x: GX(1), y: 1.25, z: -8.33 },
+  airspeed: { x: GX(2), y: 1.25, z: -8.33 },
+  heading: { x: GX(3), y: 1.25, z: -8.33 },
+  envelopeTemp: { x: GX(4), y: 1.25, z: -8.33 },
+  fuel: { x: GX(5), y: 1.25, z: -8.33 },
+  ballast: { x: GX(6), y: 1.25, z: -8.33 },
+  pressureRepeater: { x: GX(7), y: 1.25, z: -8.33 },
+  battery: { x: GX(8), y: 1.25, z: -8.33 },
+  boilerPressure: { x: 0.55, y: 1.65, z: 4.63 },
+  waterGlass: { x: -0.55, y: 1.55, z: 4.6 },
+  fireTemp: { x: 0, y: 1.9, z: 4.63 },
+  clock: { x: 0.6, y: -0.85, z: -6.17 },
 };
 
 /** Sphères de collision du dirigeable contre le décor (repère local). */
 export const SHIP_HULL_SPHERES: { c: Vec3; r: number }[] = [];
-for (let z = -10.5; z <= 10.5; z += 3) SHIP_HULL_SPHERES.push({ c: { x: 0, y: 0.4, z }, r: 3.45 });
-for (let z = -16; z <= 16; z += 4) {
+for (const [z, r] of [[-8, 2.4], [-5, 3.3], [-1.5, 3.3], [2, 3.3], [5.5, 3.3], [8.5, 2.8]] as const) SHIP_HULL_SPHERES.push({ c: { x: 0, y: -0.7, z }, r });
+for (let z = -14; z <= 14; z += 4) {
   const t = z / SHIP.envelope.halfLength;
   SHIP_HULL_SPHERES.push({ c: { x: 0, y: SHIP.envelope.y, z }, r: SHIP.envelope.radius * Math.sqrt(Math.max(0.15, 1 - t * t)) });
 }
 
-/** Points d'attache des hélices (rendu + son). */
-export const SHIP_PROPS: Vec3[] = [{ x: -5.2, y: 1.6, z: 11 }, { x: 5.2, y: 1.6, z: 11 }];
+/** Hélices (rendu + son). */
+export const SHIP_PROPS: Vec3[] = [{ x: -4.9, y: 0.6, z: 9.0 }, { x: 4.9, y: 0.6, z: 9.0 }];

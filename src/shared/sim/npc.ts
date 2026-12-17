@@ -154,7 +154,7 @@ export function spawnAiShips(world: WorldState, def: WorldDef) {
     const yaw = wrapAngle(pier.berth.yaw + Math.PI);
     const s = newShip(`ai-${k}`, name, pier.berth.pos, yaw, true);
     s.moored = { cityId: c.id, pier: 1, yaw };
-    s.controls.lantern = true;
+    s.controls.lights = true; s.electric.lit = true;
     s.ai = { state: 'docked', targetCity: home, targetPier: 1, waitUntil: world.hours + 1 + k * 1.5, path: [], speed: 0 };
     world.ships[s.id] = s;
   });

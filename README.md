@@ -5,7 +5,8 @@ steampunk, dans un monde englouti sous une brume toxique et corrosive. Les ville
 sur les toits des anciens gratte-ciel.
 
 Piliers : **immersion**, **systèmes simulés**, **gameplay émergent**, **interface 100 % diégétique**
-(aucun HUD : jauges, carnet de bord, étiquettes des caisses, tableaux d'affrètement, pendule…).
+(jauges, plaques gravées sur chaque commande, carnet de bord, étiquettes des caisses,
+tableaux d'affrètement, pendule… ; seule exception : un petit point de visée au centre de l'écran).
 
 ## Lancer le jeu (Windows)
 
@@ -29,27 +30,51 @@ npm run typecheck
 |---|---|
 | Se déplacer | ZQSD (AZERTY) / WASD (QWERTY) — touches physiques |
 | Courir / sauter | Maj / Espace |
-| Utiliser l'objet visé | E ou clic gauche |
-| Ouvrir / fermer une vanne, tourner la barre | maintenir clic gauche / clic droit, ou molette |
-| Levier à crans (marche) | clic gauche / clic droit |
+| Utiliser l'objet visé (porte, interrupteur, caisse, couchette…) | E ou clic gauche |
+| Vanne, levier, barre | **maintenir le clic gauche et glisser la souris** dans le sens voulu (ou molette) |
+| Prendre le poste de pilotage | E en visant la barre |
 | Plein écran / outils dev | F11 / F12 |
 | Panneau de performance | F3 (touches 1 à 6 : réglages graphiques à chaud) |
 | Rapport de performance (10 s) | F4 → fichier dans `rapports/` + presse-papier |
 
-Une note du précédent capitaine, affichée dans la cabine, résume la conduite du navire.
+Au poste de pilotage (le regard reste libre, la souris peut toujours manœuvrer les pupitres) :
+
+| Action | Touche |
+|---|---|
+| Régulateur (vapeur aux hélices) + / − | Z / S |
+| Barre bâbord / tribord | Q / D |
+| Levier de marche avant / arrière (crans) | T / G |
+| Brûleur régulateur + / − | R / F |
+| Gros brûleur (tant que maintenu) | Espace |
+| Soupape du ballon (tant que maintenue) | Maj |
+| Vidange du lest (tant que maintenue) | B |
+| Sifflet · amarres · éclairage | H · M · L |
+| Quitter le poste | E |
+
+Le même aide-mémoire est gravé sur une plaque au-dessus du pare-brise, et une note du
+précédent capitaine, dans les quartiers, résume la conduite du navire.
 
 ## Boucle de jeu (MVP)
 
 - **Chaufferie** : pelletez le charbon de la soute vers le foyer, réglez le tirage,
   alimentez la chaudière avec l'injecteur. Pression trop haute : la soupape crache ;
   trop d'eau manquante ou surpression prolongée : la chaudière explose.
-- **Pilotage** : régulateur + levier de marche pour les hélices, barre pour le gouvernail,
-  gaz/purge/compresseur/lest pour l'altitude. La masse embarquée (charbon, eau, caisses)
-  change réellement la portance.
-- **Brume** : sous l'altitude 0 la coque se corrode, le ballon fuit, et l'on suffoque.
+- **Le dirigeable** : de la proue à la poupe, poste de pilotage (barre au centre, pupitre
+  « ballon » à bâbord, pupitre « propulsion » à tribord, tableau d'instruments devant),
+  pont de chargement, écoutille et escalier vers les quartiers (couchette, coffre, bureau
+  et livre de bord), puis la chaufferie (soute, foyer, chaudière, alternateur, machine).
+- **Portance (montgolfière)** : le ballon porte parce que son air est plus chaud que l'air
+  ambiant. Une veilleuse entretient la flamme ; le brûleur régulateur chauffe en continu,
+  le gros brûleur donne des coups de chauffe. Le gaz des brûleurs est embarqué dans des
+  bouteilles (à racheter aux pontons). La soupape vide l'air chaud pour descendre, le lest
+  se vidange pour monter. Au-delà de 120 °C l'enveloppe s'abîme. La masse embarquée
+  (charbon, eau, gaz, caisses) et la température de l'air (jour/nuit, altitude) comptent.
+- **Vapeur** : elle entraîne les hélices (régulateur + levier de marche) et un alternateur
+  qui charge les accumulateurs : l'éclairage de bord s'éteint quand ils sont vides.
+- **Brume** : sous l'altitude 0 la coque se corrode, l'enveloppe se ronge, et l'on suffoque.
 - **Commerce** : chaque ponton propose des caisses étiquetées (destination, poids, prime).
   Chargez-les sur le pont, volez jusqu'à la ville indiquée, amarrez-vous, déposez-les sur
-  le ponton : vous êtes payé. Achetez charbon, eau et gaz aux pontons.
+  le ponton : vous êtes payé. Achetez charbon, eau et gaz des brûleurs aux pontons.
 - **Monde vivant** : cycle jour/nuit (1 h de jeu = 1 min), habitants aux routines
   (travail, taverne, retour chez soi), dirigeables marchands PNJ, réverbères, cloches.
 
@@ -61,7 +86,7 @@ src/shared/          code commun client/serveur — aucune dépendance au rendu
   protocol.ts        commandes client -> serveur (intentions uniquement)
   sim/               simulation autoritaire à pas fixe (60 Hz)
     Simulation.ts    boucle, joueurs, interactions, séquences
-    airship.ts       thermodynamique foyer/chaudière, machine, portance, vol, collisions
+    airship.ts       foyer/chaudière, machine, alternateur, ballon à air chaud, vol, collisions
     physicsWorld.ts  Rapier : décor, ponts de dirigeables, personnages
     worldGen.ts      monde déterministe généré depuis une graine
     economy.ts, npc.ts, shipLayout.ts, state.ts

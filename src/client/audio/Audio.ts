@@ -25,6 +25,7 @@ export class Audio {
     this.loops.fog = this.noiseLoop('lowpass', 120, 1);
     this.loops.whistle = this.toneLoop([392, 466, 587]);
     this.loops.creak = this.noiseLoop('bandpass', 900, 8);
+    this.loops.burner = this.noiseLoop('lowpass', 380, 0.8);
   }
 
   private noiseLoop(type: BiquadFilterType, freq: number, q: number) {
@@ -53,7 +54,7 @@ export class Audio {
   }
 
   /** Mise à jour des ambiances continues. Les distances sont en mètres. */
-  update(dt: number, o: { airspeed: number; altitudeWind: number; fireK: number; doorOpen: boolean; distFurnace: number; safety: boolean; distBoiler: number; whistle: boolean; rpm: number; distEngine: number; inFog: boolean; walking: boolean; running: boolean; shipMotion: number }) {
+  update(dt: number, o: { airspeed: number; altitudeWind: number; fireK: number; doorOpen: boolean; distFurnace: number; safety: boolean; distBoiler: number; whistle: boolean; rpm: number; distEngine: number; inFog: boolean; walking: boolean; running: boolean; shipMotion: number; burner: number; distBurner: number }) {
     if (!this.ctx) return;
     const att = (d: number) => 1 / (1 + d * d * 0.02);
     this.set('wind', Math.min(0.5, 0.04 + o.altitudeWind * 0.02 + o.airspeed * 0.018));
@@ -63,6 +64,8 @@ export class Audio {
     this.set('whistle', o.whistle ? 0.25 : 0);
     this.set('fog', o.inFog ? 0.5 : 0);
     this.set('creak', Math.min(0.05, o.shipMotion * 0.01));
+    this.set('burner', Math.min(0.9, o.burner * 0.9) * att(o.distBurner * 0.5));
+    this.loops.burner.filter!.frequency.setTargetAtTime(260 + o.burner * 500, this.ctx.currentTime, 0.1);
     // halètement de la machine
     const rate = Math.abs(o.rpm) * 7;
     this.chuffAcc += rate * dt;

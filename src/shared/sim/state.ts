@@ -8,15 +8,22 @@ export interface ShipControls {
   rudder: number;       // -1 (bâbord) .. 1 (tribord)
   throttle: number;     // régulateur vapeur 0..1
   reverser: -1 | 0 | 1; // levier de marche
-  gasValve: number;     // réservoir -> enveloppe
-  ventValve: number;    // enveloppe -> atmosphère
+  pilotLit: boolean;    // veilleuse du brûleur (flamme pilote)
+  burnerReg: number;    // brûleur régulateur 0..1 (chauffe continue)
+  burnerMain: number;   // gros brûleur 0..1 (coup de chauffe)
+  ventValve: number;    // soupape du ballon (laisse fuir l'air chaud)
   ballastValve: number; // vidange du lest
   damper: number;       // registre d'air du foyer
   injector: number;     // eau d'alimentation -> chaudière
-  compressor: number;   // vapeur -> compresseur (enveloppe -> réservoir)
+  alternator: number;   // vapeur -> alternateur
   doorOpen: boolean;    // porte du foyer
-  lantern: boolean;
+  lights: boolean;      // éclairage de bord (interrupteur)
+  chestOpen: boolean;
   whistle: number;      // secondes restantes de sifflet
+  /** Commandes maintenues au clavier par le pilote (remises à zéro si personne ne tient). */
+  blast: boolean;
+  ventPull: boolean;
+  ballastPull: boolean;
 }
 
 export interface ShipState {
@@ -34,7 +41,10 @@ export interface ShipState {
   fire: { coal: number; temp: number; lit: boolean };
   boiler: { water: number; temp: number; pressure: number; damage: number; safetyOpen: boolean };
   engine: { rpm: number; crank: number };
-  gas: { envelope: number; tank: number };
+  /** Ballon à air chaud : température intérieure (°C), réserve de gaz des brûleurs (kg), usure de l'enveloppe. */
+  balloon: { temp: number; fuel: number; damage: number; heatKW: number };
+  /** Électricité de bord (accumulateurs 0..1) produite par l'alternateur à vapeur. */
+  electric: { charge: number; gen: number; lit: boolean };
   tanks: { coal: number; water: number; ballast: number };
   hull: number;
   moored: { cityId: string; pier: number; yaw: number } | null;
@@ -82,6 +92,8 @@ export interface PlayerState {
   grounded: boolean;
   onShip: string | null;
   shipId: string; // dirigeable du joueur
+  /** Dirigeable dont le joueur tient la barre (poste de pilotage), sinon null. */
+  piloting: string | null;
   held: Held;
   money: number;
   lastCity: string;

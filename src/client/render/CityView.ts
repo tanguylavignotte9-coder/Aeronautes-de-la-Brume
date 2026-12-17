@@ -3,7 +3,7 @@ import type { WorldDef, CityDef, TowerDef } from '../../shared/sim/worldGen';
 import { rightOf } from '../../shared/math';
 import { mats } from './materials';
 import { worldBox, placed, merge, mesh } from './geo';
-import { facadeTextures, plaqueTexture, clockTexture, textCanvas } from './textures';
+import { facadeTextures, plaqueTexture, clockTexture, textCanvas, plaque2Texture } from './textures';
 import { Rng } from '../../shared/rng';
 
 /** Géométrie statique des villes et des ruines. */
@@ -139,8 +139,8 @@ export class CityView {
 
       // installations
       this.facility(`pier:${c.id}:${pi}:coal`, chute(), p.coalChute, p.yaw, y);
-      this.facility(`pier:${c.id}:${pi}:water`, pipeStand(0x3d5a63), p.waterPipe, p.yaw, y);
-      this.facility(`pier:${c.id}:${pi}:gas`, pipeStand(0x8a7a30), p.gasPump, p.yaw, y);
+      this.facility(`pier:${c.id}:${pi}:water`, pipeStand(0x3d5a63, 'EAU', 'Eau et lest (payant)'), p.waterPipe, p.yaw, y);
+      this.facility(`pier:${c.id}:${pi}:gas`, pipeStand(0x8a7a30, 'GAZ', 'Bouteilles des brûleurs'), p.gasPump, p.yaw, y);
       // tableau des affrètements
       const board = new THREE.Group();
       const frame = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.2, 0.08), M.darkWood);
@@ -261,13 +261,13 @@ function chute(): THREE.Object3D {
   const hopper = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.35, 1.2, 8), M.iron); hopper.position.y = 3.9;
   const spout = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 2.2, 8), M.iron); spout.rotation.z = Math.PI / 3; spout.position.set(0.9, 2.9, 0);
   const coal = new THREE.Mesh(new THREE.SphereGeometry(0.75, 8, 6), M.coal); coal.scale.y = 0.4; coal.position.y = 4.4;
-  const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 0.25), new THREE.MeshStandardMaterial({ map: plaqueTexture('CHARBON'), metalness: 0.6, roughness: 0.4 }));
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.72, 0.25), new THREE.MeshStandardMaterial({ map: plaque2Texture('CHARBON', 'Remplir la soute (payant)'), metalness: 0.6, roughness: 0.4 }));
   plate.position.set(0, 1.2, 0.26);
   g.add(post, hopper, spout, coal, plate);
   return g;
 }
 
-function pipeStand(color: number): THREE.Object3D {
+function pipeStand(color: number, label: string, hint: string): THREE.Object3D {
   const M = mats();
   const g = new THREE.Group();
   const mat = new THREE.MeshStandardMaterial({ color, metalness: 0.6, roughness: 0.4 });
@@ -275,8 +275,8 @@ function pipeStand(color: number): THREE.Object3D {
   const head = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.22, 0.3, 10), M.brass); head.position.y = 1.35;
   const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.22, 0.03, 6, 16), M.brass); wheel.position.y = 1.6; wheel.rotation.x = Math.PI / 2;
   const hose = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.06, 6, 16, Math.PI * 1.5), M.blackIron); hose.position.set(0.3, 0.8, 0);
-  const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.16), new THREE.MeshStandardMaterial({ map: plaqueTexture(color === 0x3d5a63 ? 'EAU' : 'GAZ'), metalness: 0.6, roughness: 0.4 }));
-  plate.position.set(0, 1.0, 0.15);
+  const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.5, 0.175), new THREE.MeshStandardMaterial({ map: plaque2Texture(label, hint), metalness: 0.6, roughness: 0.4 }));
+  plate.position.set(0, 0.95, 0.15);
   g.add(pipe, head, wheel, hose, plate);
   return g;
 }

@@ -1,19 +1,35 @@
 import * as THREE from 'three';
 import type { ShipState, WorldState } from '../../shared/sim/state';
-import { SHIP, SHIP_COLLIDERS, SHIP_CONTROLS, SHIP_GAUGES, SHIP_PROPS, type ShipControlKind } from '../../shared/sim/shipLayout';
+import {
+  SHIP, SHIP_COLLIDERS, SHIP_CONTROLS, SHIP_GAUGES, SHIP_PROPS, HATCH, fullOutline,
+  type ShipControlKind, type ShipControlDef, type BoxDef,
+} from '../../shared/sim/shipLayout';
+import { ambientTemp } from '../../shared/sim/airship';
 import { mats } from './materials';
-import { worldBox, mesh, merge } from './geo';
-import { dialTexture, compassTexture, clockTexture, plaqueTexture, textCanvas } from './textures';
+import { worldBox, mesh } from './geo';
+import { dialTexture, compassTexture, clockTexture, plaqueTexture, plaque2Texture, noticeTexture, textCanvas } from './textures';
+import { merge } from './geo';
 
 const V = (p: { x: number; y: number; z: number }) => new THREE.Vector3(p.x, p.y, p.z);
+const LY = SHIP.lowerDeckY;
 
 interface Needle { obj: THREE.Object3D; get: (s: ShipState, w: WorldState) => number; min: number; max: number; start: number; sweep: number; value: number }
+
+/** Boîte orientée depuis une définition du plan (rendu identique à la collision). */
+function boxMesh(b: BoxDef, mat: THREE.Material, scale = 2, grow = 0): THREE.Mesh {
+  const m = mesh(worldBox(b.h.x * 2 + grow, b.h.y * 2 + grow, b.h.z * 2 + grow, scale), mat);
+  m.position.copy(V(b.c));
+  m.rotation.y = b.yaw ?? 0;
+  return m;
+}
+const near = (a: number, b: number) => Math.abs(a - b) < 1e-3;
+const find = (pred: (b: BoxDef) => boolean) => SHIP_COLLIDERS.filter(pred);
 
 /** Maillage complet d'un dirigeable, construit depuis le plan partagé. */
 export class ShipView {
   readonly group = new THREE.Group();
   readonly controls = new Map<ShipControlKind, THREE.Object3D>();
-  private controlAnim: { kind: ShipControlKind; obj: THREE.Object3D; base: THREE.Euler }[] = [];
+  private controlAnim: { def: ShipControlDef; obj: THREE.Object3D }[] = [];
   private needles: Needle[] = [];
   private props: THREE.Object3D[] = [];
   private rudder = new THREE.Group();
@@ -22,67 +38,138 @@ export class ShipView {
   private fireLight = new THREE.PointLight(0xff7a30, 0, 9, 1.6);
   private fireGlow: THREE.MeshBasicMaterial;
   private furnaceDoor = new THREE.Group();
-  private lanternLight = new THREE.PointLight(0xffc070, 0, 22, 1.4);
-  private lanternBulb: THREE.MeshStandardMaterial;
+  private chestLid = new THREE.Group();
   private envelope: THREE.Mesh;
-  private compassCard: THREE.Object3D;
+  private headingCard: THREE.Object3D;
   private clockHands: { h: THREE.Object3D; m: THREE.Object3D } | null = null;
   private piston = new THREE.Group();
   private details: THREE.Object3D[] = [];
   private detailOn = true;
+  // brûleurs
+  private flamePilot: THREE.Mesh;
+  private flameReg: THREE.Mesh;
+  private flameMain: THREE.Mesh;
+  private burnerLight = new THREE.PointLight(0xffa040, 0, 22, 1.5);
+  // électricité
+  private bulbMat: THREE.MeshStandardMaterial;
+  private navRed: THREE.MeshStandardMaterial;
+  private navGreen: THREE.MeshStandardMaterial;
+  private cabinLight = new THREE.PointLight(0xffd090, 0, 8, 1.4);
+  private flicker = 1;
   ledger: { ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture; last: string } | null = null;
   /** Points d'émission (repère local) pour les particules et le son. */
-  readonly chimneyTop = new THREE.Vector3(0, 5.6, 10.6);
-  readonly safetyValve = new THREE.Vector3(0, 2.7, 9.5);
-  readonly whistlePos = new THREE.Vector3(0.35, 3.0, 6.2);
+  readonly chimneyTop = new THREE.Vector3(0, 3.45, 11.6);
+  readonly safetyValve = new THREE.Vector3(0.6, 2.75, 7.2);
+  readonly whistlePos = new THREE.Vector3(-0.5, 2.9, 6.0);
+  readonly burnerPos = V(SHIP.burner);
+  readonly ventTop = new THREE.Vector3(0, SHIP.envelope.y + SHIP.envelope.radius * 0.95, 0);
+  readonly ballastOutlet = new THREE.Vector3(2.4, -2.9, 0.5);
 
-  constructor(readonly id: string, name: string, isPlayer: boolean) {
+  constructor(readonly id: string, name: string, private isPlayer: boolean) {
     const M = mats();
     const g = this.group;
-    // pont et coque
-    const deck = mesh(worldBox(SHIP.halfWidth * 2, SHIP.deckThickness, SHIP.halfLength * 2, 2), M.deck);
-    deck.position.y = -SHIP.deckThickness / 2;
+    this.bulbMat = new THREE.MeshStandardMaterial({ color: 0x6b5f4a, emissive: 0xffc070, emissiveIntensity: 0 });
+    this.navRed = new THREE.MeshStandardMaterial({ color: 0x401010, emissive: 0xff2010, emissiveIntensity: 0 });
+    this.navGreen = new THREE.MeshStandardMaterial({ color: 0x103018, emissive: 0x20ff50, emissiveIntensity: 0 });
+
+    /* ---------------- coque, pont, bastingages ---------------- */
+    g.add(mesh(hullGeometry(), M.darkWood));
+    const deck = mesh(deckGeometry(), M.deck);
     g.add(deck);
-    const hullShape = new THREE.Shape();
-    hullShape.moveTo(-SHIP.halfWidth, 0); hullShape.lineTo(SHIP.halfWidth, 0); hullShape.quadraticCurveTo(SHIP.halfWidth * 0.8, -1.8, 0, -2.0); hullShape.quadraticCurveTo(-SHIP.halfWidth * 0.8, -1.8, -SHIP.halfWidth, 0);
-    const hullGeo = new THREE.ExtrudeGeometry(hullShape, { depth: SHIP.halfLength * 2 - 1, bevelEnabled: true, bevelSize: 0.5, bevelThickness: 0.5, bevelSegments: 2 });
-    hullGeo.translate(0, -0.3, -SHIP.halfLength + 0.5);
-    g.add(mesh(hullGeo, M.darkWood));
-    // bastingages (rendu des colliders minces)
-    for (const b of SHIP_COLLIDERS.slice(1, 7)) {
-      const rail = mesh(new THREE.BoxGeometry(b.h.x * 2 + 0.04, 0.08, b.h.z * 2 + 0.04), M.brass, false);
-      rail.position.set(b.c.x, SHIP.railHeight, b.c.z);
-      g.add(rail);
-      const n = Math.max(1, Math.round(Math.max(b.h.x, b.h.z) * 2 / 1.5));
-      for (let i = 0; i <= n; i++) {
-        const t = i / n;
-        const post = mesh(new THREE.CylinderGeometry(0.035, 0.035, SHIP.railHeight, 6), M.brass, false);
-        post.position.set(b.c.x - b.h.x + t * b.h.x * 2, SHIP.railHeight / 2, b.c.z - b.h.z + t * b.h.z * 2);
-        g.add(post);
-      }
+    // liston sur le pourtour
+    const outline = fullOutline();
+    for (let i = 0; i < outline.length; i++) {
+      const [x1, z1] = outline[i], [x2, z2] = outline[(i + 1) % outline.length];
+      const len = Math.hypot(x2 - x1, z2 - z1);
+      const b = mesh(new THREE.BoxGeometry(0.12, 0.14, len + 0.06), M.copper, false);
+      b.position.set((x1 + x2) / 2, -0.05, (z1 + z2) / 2); b.rotation.y = Math.atan2(x2 - x1, z2 - z1);
+      g.add(b);
     }
-    // passerelle de commandement : murets, montants, toit, cloison
-    const cabin = new THREE.Group();
+    for (const r of find((b) => near(b.h.x, 0.05) && near(b.h.y, SHIP.railHeight / 2))) g.add(railing(r));
+    // beaupré et fanal de poupe
+    const bowsprit = mesh(new THREE.CylinderGeometry(0.06, 0.1, 2.2, 8), M.darkWood); bowsprit.rotation.x = Math.PI / 2 - 0.25; bowsprit.position.set(0, 0.45, -11.4); g.add(bowsprit);
+    const figure = mesh(new THREE.SphereGeometry(0.16, 10, 8), M.brass); figure.position.set(0, 0.72, -12.45); g.add(figure);
+    // feux de position (bâbord rouge, tribord vert)
+    for (const [sx, mat] of [[-1, this.navRed], [1, this.navGreen]] as const) {
+      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), mat); lamp.position.set(sx * 3.1, SHIP.railHeight + 0.12, -6.4); g.add(lamp);
+    }
+    const sternLamp = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 6), this.bulbMat); sternLamp.position.set(0, SHIP.railHeight + 0.15, 10.5); g.add(sternLamp);
+
+    /* ---------------- poste de pilotage ---------------- */
+    for (const c of find((b) => near(b.c.y, 0.5) && near(b.h.y, 0.5) && near(b.h.z, 0.25))) {
+      g.add(boxMesh(c, M.darkWood));
+      const top = boxMesh({ c: { x: c.c.x, y: 1.0, z: c.c.z }, h: { x: c.h.x + 0.04, y: 0.02, z: c.h.z + 0.04 }, yaw: c.yaw }, M.brass);
+      g.add(top);
+    }
+    const board = find((b) => near(b.c.z, -8.37))[0];
+    g.add(boxMesh(board, M.darkWood));
+    const frame = boxMesh({ c: { x: 0, y: 1.25, z: -8.39 }, h: { x: 1.2, y: 0.29, z: 0.02 } }, M.brass); g.add(frame);
+    const helmPost = find((b) => near(b.c.z, -7.3) && near(b.h.x, 0.1))[0];
+    g.add(boxMesh(helmPost, M.darkWood));
+    const roof = find((b) => near(b.c.y, SHIP.roofY + 0.05))[0];
+    g.add(boxMesh(roof, M.copper));
+    // montants et vitrage avant
+    const posts: [number, number][] = [[-1.8, -8.9], [1.8, -8.9], [-2.9, -5.6], [2.9, -5.6], [-2.75, -7.3], [2.75, -7.3]];
+    for (const [x, z] of posts) { const p = mesh(new THREE.BoxGeometry(0.1, SHIP.roofY, 0.1), M.darkWood); p.position.set(x, SHIP.roofY / 2, z); g.add(p); }
+    const glassF = new THREE.Mesh(new THREE.PlaneGeometry(3.6, SHIP.roofY - SHIP.railHeight - 0.1), M.glass); glassF.position.set(0, (SHIP.roofY + SHIP.railHeight) / 2 + 0.05, -8.9); g.add(glassF);
     for (const sx of [-1, 1]) {
-      const wall = mesh(worldBox(0.1, 1.0, 6, 1), M.darkWood); wall.position.set(sx * (SHIP.halfWidth - 0.05), 0.5, -9); cabin.add(wall);
-      for (const z of [-11.9, -9, -6.1]) { const p = mesh(new THREE.BoxGeometry(0.12, 2.6, 0.12), M.darkWood); p.position.set(sx * (SHIP.halfWidth - 0.06), 1.3, z); cabin.add(p); }
+      const a = new THREE.Vector3(sx * 1.8, 0, -8.9), b = new THREE.Vector3(sx * 2.75, 0, -7.3);
+      const gl = new THREE.Mesh(new THREE.PlaneGeometry(a.distanceTo(b), SHIP.roofY - SHIP.railHeight - 0.1), M.glass);
+      gl.position.set((a.x + b.x) / 2, (SHIP.roofY + SHIP.railHeight) / 2 + 0.05, (a.z + b.z) / 2);
+      gl.rotation.y = Math.atan2(b.x - a.x, b.z - a.z) - Math.PI / 2;
+      g.add(gl);
     }
-    const front = mesh(worldBox(SHIP.halfWidth * 2, 1.0, 0.1, 1), M.darkWood); front.position.set(0, 0.5, -11.95); cabin.add(front);
-    for (const x of [-2.3, 0, 2.3]) { const p = mesh(new THREE.BoxGeometry(0.1, 1.6, 0.1), M.darkWood); p.position.set(x, 1.8, -11.95); cabin.add(p); }
-    const glassFront = new THREE.Mesh(new THREE.PlaneGeometry(SHIP.halfWidth * 2, 1.6), M.glass); glassFront.position.set(0, 1.8, -11.95); cabin.add(glassFront);
-    const roof = mesh(worldBox(SHIP.halfWidth * 2 + 0.3, 0.1, 6.3, 2), M.copper); roof.position.set(0, 2.65, -9); cabin.add(roof);
-    for (const b of SHIP_COLLIDERS.slice(7, 10)) { const w = mesh(worldBox(b.h.x * 2, b.h.y * 2, b.h.z * 2, 2), M.darkWood); w.position.copy(V(b.c)); cabin.add(w); }
-    g.add(cabin);
-    // pupitre
-    const console_ = mesh(worldBox(6, 1.0, 0.7, 1), M.darkWood); console_.position.set(0, 0.5, -11.3); g.add(console_);
-    const consoleTop = mesh(new THREE.BoxGeometry(6.1, 0.06, 0.8), M.brass); consoleTop.position.set(0, 1.02, -11.3); g.add(consoleTop);
-    const panel = mesh(new THREE.BoxGeometry(5.6, 0.7, 0.08), M.darkWood); panel.position.set(0, 1.45, -11.62); panel.rotation.x = -0.15; g.add(panel);
+    // lampe du poste
+    const cockpitBulb = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), this.bulbMat); cockpitBulb.position.set(0, SHIP.roofY - 0.15, -7.4); g.add(cockpitBulb);
+    const shade = mesh(new THREE.ConeGeometry(0.2, 0.15, 12, 1, true), M.brass, false); shade.position.set(0, SHIP.roofY - 0.08, -7.4); g.add(shade);
+    // aide-mémoire du pilote
+    const keys = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.62), new THREE.MeshStandardMaterial({
+      map: noticeTexture('POSTE DE PILOTAGE', [
+        'Z / S ........ régulateur (vitesse)',
+        'Q / D ........ barre',
+        'T / G ........ marche avant / arrière',
+        'R / F ........ brûleur régulateur',
+        'ESPACE ....... gros brûleur (tenir)',
+        'MAJ .......... soupape du ballon (tenir)',
+        'B ............ vidange du lest (tenir)',
+        'H sifflet · M amarres · L éclairage',
+        'E ............ quitter le poste',
+      ], 512, 400), metalness: 0.5, roughness: 0.45,
+    }));
+    keys.position.set(-1.35, 2.15, -8.82); keys.rotation.y = 0.12; keys.rotation.x = -0.08;
+    if (isPlayer) g.add(keys);
+
+    /* ---------------- écoutille, escalier, quartiers ---------------- */
+    for (const st of find((b) => b.c.x > HATCH.x0 && b.c.z < HATCH.zTop && b.c.z > HATCH.zBottom && b.c.y < -0.2 && b.h.y < 1.4 && !near(b.h.x, 0.05))) {
+      g.add(boxMesh(st, M.deck));
+    }
+    const floor = find((b) => near(b.c.y, LY - 0.15))[0];
+    g.add(boxMesh(floor, M.deck));
+    for (const w of find((b) => near(b.c.y, LY + 1.2) && near(b.h.y, 1.2))) g.add(boxMesh(w, M.darkWood));
+    // poutres sous le pont
+    for (let z = -5.5; z <= 1; z += 1.6) { const beam = mesh(new THREE.BoxGeometry(5.5, 0.14, 0.14), M.darkWood); beam.position.set(0, -0.37, z); g.add(beam); }
     // couchette
-    const bunk = mesh(new THREE.BoxGeometry(2.0, 0.6, 0.9), M.darkWood); bunk.position.set(-2.4, 0.3, -6.55); g.add(bunk);
-    const mattress = mesh(new THREE.BoxGeometry(1.9, 0.15, 0.8), M.cloth); mattress.position.set(-2.4, 0.66, -6.55); g.add(mattress);
+    const bed = find((b) => near(b.c.z, -5.2) && b.c.y < -1)[0];
+    g.add(boxMesh(bed, M.darkWood));
+    const mattress = mesh(new THREE.BoxGeometry(1.0, 0.14, 1.8), M.cloth); mattress.position.set(bed.c.x, LY + 0.57, bed.c.z);
+    const pillow = mesh(new THREE.BoxGeometry(0.6, 0.1, 0.3), new THREE.MeshStandardMaterial({ color: 0xd8ccb0, roughness: 1 })); pillow.position.set(0, 0.1, -0.7); mattress.add(pillow);
+    g.add(mattress);
     this.controls.set('bunk', mattress);
+    // coffre
+    const chest = find((b) => near(b.c.z, -3.75) && b.c.y < -1)[0];
+    g.add(boxMesh(chest, M.darkWood));
+    const lid = mesh(new THREE.BoxGeometry(chest.h.x * 2 + 0.02, 0.08, chest.h.z * 2 + 0.02), M.darkWood); lid.position.set(chest.h.x, 0.04, 0);
+    const band = mesh(new THREE.BoxGeometry(chest.h.x * 2 + 0.04, 0.1, 0.06), M.brass); band.position.set(chest.h.x, 0.04, 0);
+    const lock = mesh(new THREE.BoxGeometry(0.04, 0.1, 0.1), M.brass); lock.position.set(chest.h.x * 2 + 0.02, -0.02, 0);
+    this.chestLid.add(lid, band, lock);
+    this.chestLid.position.set(chest.c.x - chest.h.x, chest.c.y + chest.h.y, chest.c.z);
+    g.add(this.chestLid);
+    this.controls.set('chest', this.chestLid);
+    const purse = mesh(new THREE.SphereGeometry(0.1, 8, 6), new THREE.MeshStandardMaterial({ color: 0x6a3a1a, roughness: 0.9 })); purse.position.set(chest.c.x, chest.c.y + 0.12, chest.c.z + 0.15); g.add(purse);
     // bureau + livre de bord
-    const desk = mesh(new THREE.BoxGeometry(1.4, 0.8, 0.7), M.darkWood); desk.position.set(2.6, 0.4, -6.45); g.add(desk);
+    const desk = find((b) => near(b.c.z, -5.9) && b.c.y < -1)[0];
+    g.add(boxMesh(desk, M.darkWood));
+    const stool = mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.5, 10), M.darkWood); stool.position.set(0.6, LY + 0.25, -5.1); g.add(stool);
     const book = new THREE.Group();
     const cover = mesh(new THREE.BoxGeometry(0.75, 0.04, 0.5), new THREE.MeshStandardMaterial({ color: 0x5a1f14, roughness: 0.8 })); book.add(cover);
     if (isPlayer) {
@@ -92,179 +179,245 @@ export class ShipView {
       book.add(page);
       this.ledger = { ctx: tc.ctx, tex: tc.texture, last: '' };
     }
-    book.position.set(2.6, 0.83, -6.45); book.rotation.y = Math.PI;
-    book.rotation.x = 0; g.add(book);
+    const ledgerDef = SHIP_CONTROLS.find((c) => c.kind === 'ledger')!;
+    book.position.set(ledgerDef.pos.x, ledgerDef.pos.y - 0.02, ledgerDef.pos.z); book.rotation.x = 0.0;
+    g.add(book);
     this.controls.set('ledger', book);
-    // manuel affiché
-    const manual = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.3), new THREE.MeshStandardMaterial({ map: manualTexture(), roughness: 0.95 }));
-    manual.position.set(-1.9, 1.55, -6.07); manual.rotation.y = Math.PI;
-    if (isPlayer) g.add(manual);
+    // manuel du bord
+    if (isPlayer) {
+      const manual = new THREE.Mesh(new THREE.PlaneGeometry(0.9, 1.06), new THREE.MeshStandardMaterial({ map: manualTexture(), roughness: 0.95 }));
+      manual.position.set(-0.75, LY + 1.35, -6.18);
+      g.add(manual);
+    }
+    // lampe des quartiers
+    const qBulb = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 8), this.bulbMat); qBulb.position.set(0, -0.62, -3.2); g.add(qBulb);
+    const qShade = mesh(new THREE.ConeGeometry(0.18, 0.14, 12, 1, true), M.brass, false); qShade.position.set(0, -0.55, -3.2); g.add(qShade);
+    if (isPlayer) { this.cabinLight.position.set(0, SHIP.roofY - 0.3, -7.4); g.add(this.cabinLight); }
 
-    // ballon
+    /* ---------------- ballon, brûleurs ---------------- */
     const env = new THREE.SphereGeometry(1, 40, 20);
     env.scale(SHIP.envelope.radius, SHIP.envelope.radius * 0.95, SHIP.envelope.halfLength);
     this.envelope = mesh(env, M.envelope);
     this.envelope.position.set(0, SHIP.envelope.y, SHIP.envelope.z);
     g.add(this.envelope);
-    // nom sur le ballon
     for (const sx of [-1, 1]) {
       const nameTex = plaqueTexture(name.toUpperCase(), 'rgba(0,0,0,0)', '#3a1d10');
       const label = new THREE.Mesh(new THREE.PlaneGeometry(10, 2.5), new THREE.MeshStandardMaterial({ map: nameTex, transparent: true, roughness: 1 }));
       label.position.set(sx * (SHIP.envelope.radius + 0.05), SHIP.envelope.y + 1, 0);
       label.rotation.y = sx * Math.PI / 2;
-      g.add(label);
+      this.envelope.add(label);
+      label.position.sub(this.envelope.position);
     }
-    // cerclages du ballon
-    for (let z = -16; z <= 16; z += 8) {
+    for (let z = -12; z <= 12; z += 6) {
       const t = z / SHIP.envelope.halfLength;
       const r = SHIP.envelope.radius * Math.sqrt(1 - t * t) + 0.05;
       const ring = mesh(new THREE.TorusGeometry(r, 0.06, 6, 40), M.brass, false);
-      ring.position.set(0, SHIP.envelope.y, z); ring.scale.y = 0.95;
-      g.add(ring);
+      ring.position.set(0, 0, z); ring.scale.y = 0.95;
+      this.envelope.add(ring);
+    }
+    // jupe (bouche du ballon) et brûleur suspendu
+    const skirtY = SHIP.envelope.y - SHIP.envelope.radius * 0.95 + 0.2;
+    const skirt = mesh(new THREE.CylinderGeometry(1.4, 1.1, 1.3, 16, 1, true), M.envelope); skirt.position.set(SHIP.burner.x, skirtY - 0.3, SHIP.burner.z); g.add(skirt);
+    const burner = new THREE.Group();
+    const frameB = mesh(new THREE.TorusGeometry(0.55, 0.05, 6, 16), M.iron, false); frameB.rotation.x = Math.PI / 2; burner.add(frameB);
+    for (const [x, z, r] of [[-0.22, 0, 0.16], [0.22, 0, 0.2]] as const) {
+      const coil = mesh(new THREE.CylinderGeometry(r, r, 0.35, 12), M.copper, false); coil.position.set(x, 0, z); burner.add(coil);
+    }
+    for (let k = 0; k < 4; k++) {
+      const a = (k / 4) * Math.PI * 2 + Math.PI / 4;
+      const cable = mesh(new THREE.CylinderGeometry(0.015, 0.015, 1.0, 4), M.iron, false);
+      cable.position.set(Math.cos(a) * 0.85, 0.45, Math.sin(a) * 0.85); cable.rotation.z = Math.cos(a) * 0.6; cable.rotation.x = -Math.sin(a) * 0.6;
+      burner.add(cable);
+    }
+    burner.position.copy(this.burnerPos);
+    g.add(burner);
+    const flameMat = (c: number, o: number) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false });
+    this.flamePilot = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.25, 8), flameMat(0x4070ff, 0.9));
+    this.flamePilot.position.set(-0.22, 0.3, 0);
+    this.flameReg = new THREE.Mesh(new THREE.ConeGeometry(0.16, 1, 10).translate(0, 0.5, 0), flameMat(0xffa040, 0.8));
+    this.flameReg.position.set(-0.22, 0.18, 0);
+    this.flameMain = new THREE.Mesh(new THREE.ConeGeometry(0.3, 1, 12).translate(0, 0.5, 0), flameMat(0xffc060, 0.85));
+    this.flameMain.position.set(0.22, 0.18, 0);
+    burner.add(this.flamePilot, this.flameReg, this.flameMain);
+    if (isPlayer) { this.burnerLight.position.set(0, -0.4, 0); burner.add(this.burnerLight); }
+    // bouteilles de gaz et tuyaux vers le brûleur
+    for (const sx of [-1, 1]) {
+      for (const dz of [-0.17, 0.17]) {
+        const bottle = mesh(new THREE.CylinderGeometry(0.16, 0.16, 1.4, 12), sx < 0 ? M.copper : M.iron); bottle.position.set(sx * 2.45 + dz * 0.6, 0.72, 8.0 + dz); g.add(bottle);
+        const capB = mesh(new THREE.SphereGeometry(0.16, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), M.brass, false); capB.position.set(sx * 2.45 + dz * 0.6, 1.42, 8.0 + dz); g.add(capB);
+      }
+      const hose = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(sx * 2.45, 1.5, 8.0), new THREE.Vector3(sx * 2.6, 2.45, 7.2), new THREE.Vector3(sx * 2.6, 2.45, 0.5),
+        new THREE.Vector3(sx * 1.2, 3.1, -0.6), new THREE.Vector3(sx * 0.3, 3.85, -1.0),
+      ]);
+      g.add(mesh(new THREE.TubeGeometry(hose, 24, 0.03, 5, false), M.blackIron, false));
     }
     // gréement
     const pts: number[] = [];
-    for (let z = -10; z <= 10; z += 4) for (const sx of [-1, 1]) {
+    for (const z of [-8, -4, 0, 4, 8]) for (const sx of [-1, 1]) {
       const t = z / SHIP.envelope.halfLength;
       const r = SHIP.envelope.radius * Math.sqrt(1 - t * t);
-      pts.push(sx * SHIP.halfWidth, SHIP.railHeight, z, sx * r * 0.8, SHIP.envelope.y - r * 0.6, z * 1.1);
+      const hw = Math.min(3.2, outlineHalfWidth(z) - 0.1);
+      pts.push(sx * hw, SHIP.railHeight, z, sx * r * 0.75, SHIP.envelope.y - r * 0.62, z * 1.1);
     }
     const rig = new THREE.BufferGeometry(); rig.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
     g.add(new THREE.LineSegments(rig, M.rope));
     // dérive et gouvernail
-    const fin = mesh(new THREE.BoxGeometry(0.15, 6, 4), M.envelope); fin.position.set(0, SHIP.envelope.y + 3.5, 18); g.add(fin);
-    const finH = mesh(new THREE.BoxGeometry(9, 0.15, 3.5), M.envelope); finH.position.set(0, SHIP.envelope.y, 18.5); g.add(finH);
-    const rudderBlade = mesh(new THREE.BoxGeometry(0.12, 5, 2.4), M.copper); rudderBlade.position.set(0, 0, 1.2);
-    this.rudder.add(rudderBlade); this.rudder.position.set(0, SHIP.envelope.y + 3, 20.2); g.add(this.rudder);
+    const tail = SHIP.envelope.halfLength;
+    const fin = mesh(new THREE.BoxGeometry(0.15, 5, 3.5), M.envelope); fin.position.set(0, SHIP.envelope.y + 3.6, tail - 1.6); g.add(fin);
+    const finH = mesh(new THREE.BoxGeometry(8, 0.15, 3), M.envelope); finH.position.set(0, SHIP.envelope.y, tail - 1.2); g.add(finH);
+    const rudderBlade = mesh(new THREE.BoxGeometry(0.12, 4.2, 2.2), M.copper); rudderBlade.position.set(0, 0, 1.1);
+    this.rudder.add(rudderBlade); this.rudder.position.set(0, SHIP.envelope.y + 2.8, tail + 0.1); g.add(this.rudder);
 
-    // salle des machines
-    const boiler = mesh(new THREE.CylinderGeometry(1.1, 1.1, 5.1, 20), M.iron); boiler.rotation.x = Math.PI / 2; boiler.position.set(0, 1.25, 8.2); g.add(boiler);
-    const firebox = mesh(new THREE.BoxGeometry(2.3, 2.5, 0.4), M.blackIron); firebox.position.set(0, 1.25, 5.75); g.add(firebox);
-    for (let z = 6.2; z <= 10.3; z += 1.3) { const band = mesh(new THREE.TorusGeometry(1.12, 0.05, 6, 24), M.brass, false); band.position.set(0, 1.25, z); g.add(band); }
-    // porte du foyer
+    /* ---------------- chaufferie ---------------- */
+    const boilerBox = find((b) => near(b.c.z, 6.6) && near(b.h.x, 1.1))[0];
+    const front = boilerBox.c.z - boilerBox.h.z; // face avant (côté pont)
+    const firebox = mesh(worldBox(2.2, 2.3, 0.8, 2), M.blackIron); firebox.position.set(0, 1.15, front + 0.4); g.add(firebox);
+    const shell = mesh(new THREE.CylinderGeometry(1.05, 1.05, boilerBox.h.z * 2 - 0.8, 20), M.iron); shell.rotation.x = Math.PI / 2; shell.position.set(0, 1.2, front + 0.8 + (boilerBox.h.z * 2 - 0.8) / 2); g.add(shell);
+    for (let z = front + 1.1; z <= front + boilerBox.h.z * 2 - 0.2; z += 0.9) { const bnd = mesh(new THREE.TorusGeometry(1.07, 0.04, 6, 24), M.brass, false); bnd.position.set(0, 1.2, z); g.add(bnd); }
+    const saddle = mesh(new THREE.BoxGeometry(1.6, 0.2, 2.8), M.blackIron); saddle.position.set(0, 0.1, front + 2.2); g.add(saddle);
+    // gueule du foyer et porte
     this.fireGlow = new THREE.MeshBasicMaterial({ color: 0x000000 });
-    const mouth = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.45), this.fireGlow); mouth.position.set(0, 0.75, 5.54); mouth.rotation.y = Math.PI; g.add(mouth);
-    const door = mesh(new THREE.BoxGeometry(0.66, 0.5, 0.05), M.blackIron); door.position.set(0.33, 0, 0);
-    const handle = mesh(new THREE.BoxGeometry(0.06, 0.2, 0.06), M.brass); handle.position.set(0.58, 0, -0.06);
-    this.furnaceDoor.add(door, handle); this.furnaceDoor.position.set(-0.33, 0.75, 5.5); g.add(this.furnaceDoor);
+    const furnaceDef = SHIP_CONTROLS.find((c) => c.kind === 'furnace')!;
+    const mouth = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.45), this.fireGlow); mouth.position.set(0, furnaceDef.pos.y, front - 0.005); mouth.rotation.y = Math.PI; g.add(mouth);
+    const door = mesh(new THREE.BoxGeometry(0.66, 0.5, 0.05), M.blackIron); door.position.set(-0.33, 0, 0);
+    const handle = mesh(new THREE.BoxGeometry(0.06, 0.2, 0.06), M.brass); handle.position.set(-0.58, 0, -0.05);
+    this.furnaceDoor.add(door, handle); this.furnaceDoor.position.set(0.33, furnaceDef.pos.y, front - 0.03); g.add(this.furnaceDoor);
     this.controls.set('furnace', this.furnaceDoor);
-    this.fireLight.position.set(0, 0.8, 5.0); if (isPlayer) g.add(this.fireLight);
-    // cheminée
-    const stack = mesh(new THREE.CylinderGeometry(0.35, 0.4, 4.0, 12), M.blackIron); stack.position.set(0, 4.3, 10.6); g.add(stack);
-    const cap = mesh(new THREE.CylinderGeometry(0.55, 0.35, 0.4, 12), M.copper); cap.position.set(0, 6.3 - 0.5, 10.6); g.add(cap);
-    // soupape & sifflet
-    const sv = mesh(new THREE.CylinderGeometry(0.12, 0.15, 0.5, 8), M.brass); sv.position.set(0, 2.55, 9.5); g.add(sv);
-    const wh = mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.6, 8), M.brass); wh.position.set(0.35, 2.7, 6.2); g.add(wh);
-    const cord = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0.35, 2.45, 6.2), new THREE.Vector3(0.45, 2.4, -6.0), new THREE.Vector3(0.45, 2.2, -9.9)]);
+    this.fireLight.position.set(0, 0.8, front - 0.6); if (isPlayer) g.add(this.fireLight);
+    // cheminée : monte derrière la chaudière puis part vers la poupe, loin du ballon
+    const stackPath = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 2.2, 8.0), new THREE.Vector3(0, 3.1, 8.3), new THREE.Vector3(0, 3.45, 9.6), new THREE.Vector3(0, 3.45, 11.4)]);
+    g.add(mesh(new THREE.TubeGeometry(stackPath, 16, 0.3, 10, false), M.blackIron));
+    const capS = mesh(new THREE.CylinderGeometry(0.42, 0.3, 0.35, 12, 1, true), M.copper); capS.rotation.x = Math.PI / 2; capS.position.copy(this.chimneyTop); g.add(capS);
+    // soupape de sûreté et sifflet
+    const sv = mesh(new THREE.CylinderGeometry(0.1, 0.13, 0.45, 8), M.brass); sv.position.set(0.6, 2.45, 7.2); g.add(sv);
+    const wh = mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.55, 8), M.brass); wh.position.set(-0.5, 2.55, 6.0); g.add(wh);
+    const whistleDef = SHIP_CONTROLS.find((c) => c.kind === 'whistle')!;
+    const cord = new THREE.BufferGeometry().setFromPoints([
+      new THREE.Vector3(-0.5, 2.3, 6.0), new THREE.Vector3(-0.2, 2.4, 2.0), new THREE.Vector3(whistleDef.pos.x, SHIP.roofY - 0.02, -5.5), new THREE.Vector3(whistleDef.pos.x, SHIP.roofY - 0.02, whistleDef.pos.z),
+    ]);
     g.add(new THREE.Line(cord, M.rope));
     // soute à charbon
-    const bunker = mesh(worldBox(1.7, 1.1, 1.6, 1), M.darkWood); bunker.position.set(-2.3, 0.55, 5.2); g.add(bunker);
-    this.coalPile = mesh(new THREE.SphereGeometry(0.75, 10, 6), M.coal); this.coalPile.position.set(-2.3, 1.05, 5.2); g.add(this.coalPile);
+    const bunker = find((b) => near(b.c.z, 3.2) && near(b.c.x, -2.3))[0];
+    const bunkerWalls = new THREE.Group();
+    for (const [dx, dz, w, d] of [[0, -bunker.h.z, bunker.h.x * 2, 0.06], [0, bunker.h.z, bunker.h.x * 2, 0.06], [-bunker.h.x, 0, 0.06, bunker.h.z * 2]] as const) {
+      const wall = mesh(worldBox(w, bunker.h.y * 2 + 0.1, d, 1), M.darkWood); wall.position.set(dx, 0.05, dz); bunkerWalls.add(wall);
+    }
+    const lip = mesh(worldBox(0.06, bunker.h.y * 2 - 0.3, bunker.h.z * 2, 1), M.darkWood); lip.position.set(bunker.h.x, -0.15, 0); bunkerWalls.add(lip);
+    const bunkerFloor = mesh(new THREE.BoxGeometry(bunker.h.x * 2, 0.08, bunker.h.z * 2), M.darkWood); bunkerFloor.position.y = -bunker.h.y + 0.04; bunkerWalls.add(bunkerFloor);
+    bunkerWalls.position.copy(V(bunker.c)); g.add(bunkerWalls);
+    this.coalPile = mesh(new THREE.SphereGeometry(0.7, 10, 6), M.coal); this.coalPile.position.set(bunker.c.x, bunker.c.y + 0.1, bunker.c.z); g.add(this.coalPile);
     this.controls.set('coalBunker', this.coalPile);
     const shovel = new THREE.Group();
-    const shaft = mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.1, 6), M.darkWood); shaft.rotation.z = 0.9; shovel.add(shaft);
-    const blade = mesh(new THREE.BoxGeometry(0.25, 0.02, 0.3), M.iron); blade.position.set(0.45, -0.33, 0); shovel.add(blade);
-    shovel.position.set(-1.35, 0.9, 5.6); g.add(shovel);
-    // réservoir d'eau + compresseur + machine
-    const tank = mesh(new THREE.CylinderGeometry(0.7, 0.7, 3.2, 16), M.copper); tank.rotation.x = Math.PI / 2; tank.position.set(2.5, 0.8, 8.5); g.add(tank);
-    const comp = mesh(new THREE.BoxGeometry(1.2, 1.2, 2.0), M.iron); comp.position.set(-2.5, 0.6, 8.6); g.add(comp);
-    const gasTank = mesh(new THREE.CylinderGeometry(0.4, 0.4, 2.0, 12), M.brass); gasTank.rotation.x = Math.PI / 2; gasTank.position.set(-2.5, 1.5, 8.9); g.add(gasTank);
-    const engine = mesh(new THREE.BoxGeometry(3.2, 1.1, 1.1), M.blackIron); engine.position.set(0, 0.55, 11.3); g.add(engine);
+    const shaft = mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.1, 6), M.darkWood); shaft.rotation.z = 0.35; shovel.add(shaft);
+    const blade = mesh(new THREE.BoxGeometry(0.25, 0.02, 0.3), M.iron); blade.position.set(0.2, -0.55, 0); blade.rotation.z = 1.2; shovel.add(blade);
+    shovel.position.set(bunker.c.x + bunker.h.x + 0.1, 0.6, bunker.c.z + bunker.h.z + 0.2); g.add(shovel);
+    // alternateur
+    const alt = find((b) => near(b.c.z, 3.2) && near(b.c.x, 2.35))[0];
+    g.add(boxMesh(alt, M.iron));
+    const coilA = mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.7, 16), M.copper); coilA.rotation.x = Math.PI / 2; coilA.position.set(alt.c.x + 0.1, alt.c.y + 0.12, alt.c.z); g.add(coilA);
+    const altPipe = new THREE.CatmullRomCurve3([new THREE.Vector3(alt.c.x, 0.7, alt.c.z + 0.5), new THREE.Vector3(1.6, 1.8, 4.2), new THREE.Vector3(1.0, 2.0, 5.0)]);
+    g.add(mesh(new THREE.TubeGeometry(altPipe, 10, 0.045, 6, false), M.copper, false));
+    const cable = new THREE.CatmullRomCurve3([new THREE.Vector3(alt.c.x + 0.4, 0.9, alt.c.z - 0.4), new THREE.Vector3(3.0, 2.3, 1.5), new THREE.Vector3(2.8, 2.45, -5.5), new THREE.Vector3(0.3, SHIP.roofY - 0.05, -7.4)]);
+    g.add(mesh(new THREE.TubeGeometry(cable, 24, 0.018, 4, false), M.blackIron, false));
+    // réservoir d'eau sous la chaufferie (visuel) et machine
+    const engine = find((b) => near(b.c.z, 9.4))[0];
+    g.add(boxMesh(engine, M.blackIron));
     for (const sx of [-1, 1]) {
-      const cyl = mesh(new THREE.CylinderGeometry(0.3, 0.3, 0.9, 12), M.brass); cyl.position.set(sx * 0.9, 1.5, 11.3); g.add(cyl);
-      const rod = mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.9, 6), M.iron); rod.position.set(sx * 0.9, 0.3, 0); this.piston.add(rod);
+      const cyl = mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.8, 12), M.brass); cyl.position.set(sx * 0.8, engine.c.y + engine.h.y + 0.4, engine.c.z); g.add(cyl);
+      const rod = mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.8, 6), M.iron); rod.position.set(sx * 0.8, 0.3, 0); this.piston.add(rod);
     }
-    this.piston.position.set(0, 1.9, 11.3); g.add(this.piston);
+    this.piston.position.set(0, engine.c.y + engine.h.y + 0.7, engine.c.z); g.add(this.piston);
     // arbres et hélices
     for (const p of SHIP_PROPS) {
-      const strut = mesh(new THREE.BoxGeometry(Math.abs(p.x) - 1.5, 0.15, 0.3), M.iron); strut.position.set(p.x / 2 + Math.sign(p.x) * 0.75, p.y - 0.3, p.z); g.add(strut);
+      const len = Math.abs(p.x) - engine.h.x;
+      const shaftP = mesh(new THREE.CylinderGeometry(0.07, 0.07, len, 8), M.iron); shaftP.rotation.z = Math.PI / 2; shaftP.position.set(Math.sign(p.x) * (engine.h.x + len / 2), p.y, p.z); g.add(shaftP);
+      const strut = mesh(new THREE.BoxGeometry(0.12, 1.0, 0.25), M.iron); strut.position.set(p.x * 0.75, p.y - 0.5, p.z); g.add(strut);
       const nacelle = mesh(new THREE.CylinderGeometry(0.35, 0.25, 1.4, 10), M.copper); nacelle.rotation.x = Math.PI / 2; nacelle.position.set(p.x, p.y, p.z - 0.3); g.add(nacelle);
       const prop = new THREE.Group();
       for (let k = 0; k < 4; k++) {
-        const bladeP = mesh(new THREE.BoxGeometry(0.28, 1.6, 0.05), M.darkWood); bladeP.position.y = 0.8; bladeP.rotation.y = 0.4;
+        const bladeP = mesh(new THREE.BoxGeometry(0.28, 1.5, 0.05), M.darkWood); bladeP.position.y = 0.75; bladeP.rotation.y = 0.4;
         const arm = new THREE.Group(); arm.add(bladeP); arm.rotation.z = (k * Math.PI) / 2; prop.add(arm);
       }
       prop.position.set(p.x, p.y, p.z + 0.5); g.add(prop); this.props.push(prop);
     }
-    // fanal
-    this.lanternBulb = new THREE.MeshStandardMaterial({ color: 0x7a6a40, emissive: 0xffc070, emissiveIntensity: 0 });
-    const lant = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), this.lanternBulb); lant.position.set(0, 2.45, -11.6); g.add(lant);
-    this.lanternLight.position.set(0, 2.3, -11.4); if (isPlayer) g.add(this.lanternLight);
-    const switchObj = mesh(new THREE.BoxGeometry(0.08, 0.2, 0.1), M.brass); switchObj.position.copy(V(SHIP_CONTROLS.find((c) => c.kind === 'lantern')!.pos)); g.add(switchObj);
-    this.controls.set('lantern', switchObj);
+    // ampoule de la chaufferie
+    const engBulb = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 6), this.bulbMat); engBulb.position.set(0, 2.45, 3.6); g.add(engBulb);
 
-    // commandes du pupitre
+    /* ---------------- commandes et plaques ---------------- */
     for (const c of SHIP_CONTROLS) {
-      if (this.controls.has(c.kind)) continue;
-      let obj: THREE.Object3D;
-      switch (c.kind) {
-        case 'helm': obj = helmWheel(); break;
-        case 'throttle': case 'reverser': case 'mooring': case 'damper': obj = lever(c.kind === 'mooring' ? 0x8a2a1a : undefined); break;
-        case 'whistle': obj = mesh(new THREE.SphereGeometry(0.06, 8, 6), M.darkWood); break;
-        default: obj = valveWheel(c.kind === 'ventValve' ? 0xa02a1a : c.kind === 'gasValve' ? 0x2a6a3a : 0x8a6a2e);
+      let obj = this.controls.get(c.kind);
+      if (!obj) {
+        switch (c.model) {
+          case 'helm': obj = helmWheel(); break;
+          case 'lever': obj = lever(c.kind === 'mooring' ? 0x8a2a1a : c.kind === 'burnerMain' ? 0xc05a10 : c.kind === 'ventValve' ? 0xa02a1a : undefined); break;
+          case 'wheel': obj = valveWheel(c.kind === 'ballastValve' ? 0x2a5a8a : c.kind === 'burnerReg' ? 0xc05a10 : c.kind === 'alternator' ? 0x2a6a3a : 0x8a6a2e, c.kind === 'injector'); break;
+          case 'switch': obj = toggle(c.kind === 'pilotLight' ? 0x3050c0 : 0xd0c090); break;
+          case 'cord': obj = pullHandle(); break;
+          default: obj = new THREE.Group();
+        }
+        obj.position.copy(V(c.pos));
+        obj.rotation.y = c.facing;
+        g.add(obj);
+        this.controls.set(c.kind, obj);
       }
-      obj.position.copy(V(c.pos));
-      if (c.kind === 'helm') obj.rotation.x = -0.35;
-      if (['damper', 'injector'].includes(c.kind)) obj.rotation.y = Math.PI;
-      if (c.kind === 'compressor') obj.rotation.y = Math.PI / 2;
-      g.add(obj);
-      this.controls.set(c.kind, obj);
-      this.controlAnim.push({ kind: c.kind, obj: (obj.userData.moving as THREE.Object3D) ?? obj, base: ((obj.userData.moving as THREE.Object3D) ?? obj).rotation.clone() });
-      // plaque
-      if (!['whistle', 'bunk', 'ledger', 'coalBunker', 'furnace'].includes(c.kind)) {
-        const plate = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.1), new THREE.MeshStandardMaterial({ map: plaqueTexture(c.label), metalness: 0.6, roughness: 0.4 }));
-        const back = c.pos.z > 0;
-        plate.position.set(c.pos.x, c.pos.y - (c.kind === 'helm' ? 0.75 : 0.2), c.pos.z + (back ? -0.02 : 0.25));
-        if (c.kind === 'helm') plate.position.z = c.pos.z - 0.2;
-        if (back) plate.rotation.y = Math.PI;
-        if (c.kind === 'compressor') { plate.rotation.y = -Math.PI / 2; plate.position.set(c.pos.x - 0.01 + 0.62, c.pos.y - 0.25, c.pos.z); }
-        if (c.kind === 'lantern') { plate.rotation.y = -Math.PI / 2; plate.position.set(c.pos.x - 0.05, c.pos.y - 0.2, c.pos.z); }
+      if (c.model !== 'none') this.controlAnim.push({ def: c, obj: (obj.userData.moving as THREE.Object3D) ?? obj });
+      if (c.plaque) {
+        const pw = c.plaque.w ?? 0.4;
+        const plate = new THREE.Mesh(new THREE.PlaneGeometry(pw, pw * 0.35), new THREE.MeshStandardMaterial({ map: plaque2Texture(c.label, c.hint), metalness: 0.55, roughness: 0.45 }));
+        const dir = new THREE.Vector3(Math.sin(c.facing), 0, Math.cos(c.facing));
+        plate.position.copy(V(c.pos)).addScaledVector(dir, c.plaque.out);
+        plate.position.y -= c.plaque.down;
+        plate.rotation.y = c.facing;
+        if (c.plaque.down < 0 && c.kind === 'whistle') plate.rotation.x = 0;
         g.add(plate);
       }
     }
 
-    // instruments
-    const gauge = (key: keyof typeof SHIP_GAUGES, tex: THREE.Texture, get: Needle['get'], min: number, max: number, facing: number, r = 0.16, start = Math.PI * 0.75, sweep = Math.PI * 1.5) => {
+    /* ---------------- instruments ---------------- */
+    const gauge = (key: keyof typeof SHIP_GAUGES, tex: THREE.Texture, get: Needle['get'], min: number, max: number, facing: number, r = 0.1) => {
       const gg = new THREE.Group();
-      const rim = mesh(new THREE.CylinderGeometry(r * 1.12, r * 1.12, 0.06, 24), M.brass, false); rim.rotation.x = Math.PI / 2; gg.add(rim);
-      const face = new THREE.Mesh(new THREE.CircleGeometry(r, 32), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6 })); face.position.z = 0.031; gg.add(face);
+      const rim = mesh(new THREE.CylinderGeometry(r * 1.12, r * 1.12, 0.05, 24), M.brass, false); rim.rotation.x = Math.PI / 2; gg.add(rim);
+      const face = new THREE.Mesh(new THREE.CircleGeometry(r, 32), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6 })); face.position.z = 0.026; gg.add(face);
       const needle = new THREE.Group();
-      const nm = new THREE.Mesh(new THREE.BoxGeometry(r * 0.06, r * 0.85, 0.01), new THREE.MeshStandardMaterial({ color: 0x1a0d08 })); nm.position.y = r * 0.42; needle.add(nm);
-      needle.position.z = 0.04; gg.add(needle);
+      const nm = new THREE.Mesh(new THREE.BoxGeometry(r * 0.07, r * 0.85, 0.01), new THREE.MeshStandardMaterial({ color: 0x1a0d08 })); nm.position.y = r * 0.42; needle.add(nm);
+      needle.position.z = 0.034; gg.add(needle);
       gg.position.copy(V(SHIP_GAUGES[key])); gg.rotation.y = facing;
-      if (facing === 0) gg.rotation.x = -0.15;
       g.add(gg);
-      this.needles.push({ obj: needle, get, min, max, start, sweep, value: 0 });
+      this.needles.push({ obj: needle, get, min, max, start: Math.PI * 0.75, sweep: Math.PI * 1.5, value: min });
     };
     const FWD = 0, AFT = Math.PI;
     gauge('altimeter', dialTexture('Altitude', 0, 300, 50, { unit: 'mètres' }), (s) => s.pos.y, 0, 300, FWD);
+    gauge('variometer', dialTexture('Variomètre', -5, 5, 2.5, { unit: 'm/s' }), (s) => s.vel.y, -5, 5, FWD);
     gauge('airspeed', dialTexture('Vitesse', 0, 25, 5, { unit: 'm/s' }), (s) => s.airspeed, 0, 25, FWD);
-    gauge('pressureRepeater', dialTexture('Pression', 0, 16, 2, { red: 12, unit: 'bar' }), (s) => s.boiler.pressure, 0, 16, FWD);
-    gauge('gasGauge', dialTexture('Portance', -1000, 1000, 500, { unit: 'kg' }), (s) => s.lift - s.mass, -1000, 1000, FWD);
-    gauge('ballastGauge', dialTexture('Lest', 0, 1200, 300, { unit: 'kg' }), (s) => s.tanks.ballast, 0, 1200, FWD);
+    gauge('envelopeTemp', dialTexture('Ballon', 0, 140, 20, { red: 120, unit: '°C' }), (s) => s.balloon.temp, 0, 140, FWD);
+    gauge('fuel', dialTexture('Gaz brûleurs', 0, 300, 50, { unit: 'kg' }), (s) => s.balloon.fuel, 0, 300, FWD);
+    gauge('ballast', dialTexture('Lest', 0, 900, 150, { unit: 'kg' }), (s) => s.tanks.ballast, 0, 900, FWD);
+    gauge('pressureRepeater', dialTexture('Pression', 0, 16, 4, { red: 12, unit: 'bar' }), (s) => s.boiler.pressure, 0, 16, FWD);
+    gauge('battery', dialTexture('Accus', 0, 100, 25, { red: 85, unit: '%' }), (s) => s.electric.charge * 100, 0, 100, FWD);
     gauge('boilerPressure', dialTexture('Pression', 0, 16, 2, { red: 12, unit: 'bar' }), (s) => s.boiler.pressure, 0, 16, AFT, 0.2);
     gauge('fireTemp', dialTexture('Foyer', 0, 1400, 200, { unit: '°C' }), (s) => s.fire.temp, 0, 1400, AFT, 0.15);
-    // compas horizontal
-    const compass = new THREE.Group();
-    const bowl = mesh(new THREE.CylinderGeometry(0.17, 0.13, 0.1, 20), M.brass, false); compass.add(bowl);
-    this.compassCard = new THREE.Mesh(new THREE.CircleGeometry(0.15, 32), new THREE.MeshStandardMaterial({ map: compassTexture() }));
-    this.compassCard.rotation.x = -Math.PI / 2; this.compassCard.position.y = 0.051;
-    const cardHolder = new THREE.Group(); cardHolder.add(this.compassCard); compass.add(cardHolder);
-    this.compassCard = cardHolder;
-    compass.position.copy(V(SHIP_GAUGES.compass)); g.add(compass);
+    // cap : rose tournante
+    const hd = new THREE.Group();
+    const hdRim = mesh(new THREE.CylinderGeometry(0.112, 0.112, 0.05, 24), M.brass, false); hdRim.rotation.x = Math.PI / 2; hd.add(hdRim);
+    const card = new THREE.Mesh(new THREE.CircleGeometry(0.1, 32), new THREE.MeshStandardMaterial({ map: compassTexture(), roughness: 0.6 })); card.position.z = 0.026; hd.add(card);
+    const lubber = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.04, 0.01), new THREE.MeshStandardMaterial({ color: 0xa3241c })); lubber.position.set(0, 0.095, 0.034); hd.add(lubber);
+    hd.position.copy(V(SHIP_GAUGES.heading)); g.add(hd);
+    this.headingCard = card;
     // niveau d'eau
     const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.5, 8), M.glass); glass.position.copy(V(SHIP_GAUGES.waterGlass)); g.add(glass);
     this.waterLevel = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.5, 8), M.water); this.waterLevel.position.copy(V(SHIP_GAUGES.waterGlass)); g.add(this.waterLevel);
-    const wgPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.07), new THREE.MeshStandardMaterial({ map: plaqueTexture('EAU'), metalness: 0.6 })); wgPlate.position.copy(V(SHIP_GAUGES.waterGlass)).add(new THREE.Vector3(0, -0.32, 0.02)); wgPlate.rotation.y = Math.PI; g.add(wgPlate);
-    // pendule
+    const wgPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.1), new THREE.MeshStandardMaterial({ map: plaque2Texture('EAU', 'Niveau chaudière'), metalness: 0.6 }));
+    wgPlate.position.copy(V(SHIP_GAUGES.waterGlass)).add(new THREE.Vector3(0, -0.34, -0.02)); wgPlate.rotation.y = Math.PI; g.add(wgPlate);
+    // pendule des quartiers
     if (isPlayer) {
       const clock = new THREE.Group();
-      const face = new THREE.Mesh(new THREE.CircleGeometry(0.22, 32), new THREE.MeshStandardMaterial({ map: clockTexture() })); clock.add(face);
-      const rim = mesh(new THREE.TorusGeometry(0.22, 0.02, 6, 24), M.brass, false); clock.add(rim);
-      const hh = new THREE.Group(); const hm = mesh(new THREE.BoxGeometry(0.02, 0.12, 0.01), M.blackIron, false); hm.position.y = 0.06; hh.add(hm); hh.position.z = 0.01;
-      const mm = new THREE.Group(); const mmm = mesh(new THREE.BoxGeometry(0.014, 0.18, 0.01), M.blackIron, false); mmm.position.y = 0.09; mm.add(mmm); mm.position.z = 0.015;
+      const face = new THREE.Mesh(new THREE.CircleGeometry(0.2, 32), new THREE.MeshStandardMaterial({ map: clockTexture() })); clock.add(face);
+      const rim = mesh(new THREE.TorusGeometry(0.2, 0.02, 6, 24), M.brass, false); clock.add(rim);
+      const hh = new THREE.Group(); const hm = mesh(new THREE.BoxGeometry(0.02, 0.11, 0.01), M.blackIron, false); hm.position.y = 0.055; hh.add(hm); hh.position.z = 0.01;
+      const mm = new THREE.Group(); const mmm = mesh(new THREE.BoxGeometry(0.014, 0.16, 0.01), M.blackIron, false); mmm.position.y = 0.08; mm.add(mmm); mm.position.z = 0.015;
       clock.add(hh, mm);
-      clock.position.copy(V(SHIP_GAUGES.clock)); clock.rotation.y = Math.PI;
+      clock.position.copy(V(SHIP_GAUGES.clock));
       g.add(clock);
       this.clockHands = { h: hh, m: mm };
     }
@@ -274,11 +427,11 @@ export class ShipView {
     for (const o of this.controls.values()) dyn(o);
     for (const n of this.needles) dyn(n.obj);
     this.props.forEach(dyn);
-    [this.rudder, this.piston, this.coalPile, this.waterLevel, this.furnaceDoor, this.compassCard, this.envelope, this.clockHands?.h, this.clockHands?.m].forEach(dyn);
+    [this.rudder, this.piston, this.coalPile, this.waterLevel, this.furnaceDoor, this.chestLid, this.headingCard, this.envelope, burner, this.clockHands?.h, this.clockHands?.m].forEach(dyn);
     this.details = bakeStatic(g);
     for (const o of this.controls.values()) this.details.push(o);
     for (const n of this.needles) this.details.push(n.obj);
-    this.details.push(this.piston, this.coalPile, this.waterLevel, this.furnaceDoor, this.compassCard);
+    this.details.push(this.piston, this.coalPile, this.waterLevel, this.headingCard);
     if (this.clockHands) this.details.push(this.clockHands.h, this.clockHands.m);
   }
 
@@ -289,28 +442,34 @@ export class ShipView {
     for (const d of this.details) d.visible = on;
   }
 
-  update(s: ShipState, w: WorldState, dtReal: number, pose: { x: number; y: number; z: number; yaw: number; pitch: number; roll: number }) {
+  update(s: ShipState, w: WorldState, dtReal: number, pose: { x: number; y: number; z: number; yaw: number; pitch: number; roll: number }, camWorld?: THREE.Vector3) {
     this.group.position.set(pose.x, pose.y, pose.z);
     this.group.rotation.set(pose.pitch, pose.yaw, pose.roll, 'YXZ');
     const c = s.controls;
     for (const p of this.props) p.rotation.z += s.engine.rpm * dtReal * 18;
     this.rudder.rotation.y = -c.rudder * 0.5;
-    this.piston.position.y = 1.9 + Math.sin(s.engine.crank) * 0.15;
     this.piston.children.forEach((r, i) => (r.position.y = Math.sin(s.engine.crank + i * Math.PI) * 0.15));
     for (const a of this.controlAnim) {
-      const o = a.obj;
-      switch (a.kind) {
+      const o = a.obj, d = a.def;
+      let v = 0;
+      if (d.continuous) v = (c[d.continuous.key] - d.continuous.min) / (d.continuous.max - d.continuous.min);
+      if (d.kind === 'burnerMain') v = Math.max(v, c.blast ? 1 : 0);
+      if (d.kind === 'ventValve') v = Math.max(v, c.ventPull ? 1 : 0);
+      if (d.kind === 'ballastValve') v = Math.max(v, c.ballastPull ? 1 : 0);
+      switch (d.model) {
         case 'helm': o.rotation.z = -c.rudder * Math.PI * 1.5; break;
-        case 'throttle': o.rotation.x = a.base.x + (c.throttle - 0.5) * 1.2; break;
-        case 'reverser': o.rotation.x = a.base.x + c.reverser * 0.5; break;
-        case 'mooring': o.rotation.x = a.base.x + (s.moored ? -0.5 : 0.5); break;
-        case 'damper': o.rotation.x = a.base.x + (c.damper - 0.5) * 1.2; break;
-        case 'gasValve': o.rotation.z = c.gasValve * Math.PI * 3; break;
-        case 'ventValve': o.rotation.z = c.ventValve * Math.PI * 3; break;
-        case 'ballastValve': o.rotation.z = c.ballastValve * Math.PI * 3; break;
-        case 'injector': o.rotation.z = c.injector * Math.PI * 3; break;
-        case 'compressor': o.rotation.z = c.compressor * Math.PI * 3; break;
-        case 'whistle': o.position.y = 2.2 - (c.whistle > 0 ? 0.1 : 0); break;
+        case 'wheel': o.rotation.z = -v * Math.PI * 3; break;
+        case 'lever':
+          if (d.kind === 'reverser') v = (c.reverser + 1) / 2;
+          if (d.kind === 'mooring') v = s.moored ? 0 : 1;
+          o.rotation.x = -(v - 0.5) * 1.3;
+          break;
+        case 'switch': {
+          const on = d.kind === 'lights' ? c.lights : d.kind === 'pilotLight' ? c.pilotLit : false;
+          o.rotation.x = on ? -0.5 : 0.5;
+          break;
+        }
+        case 'cord': o.position.y = c.whistle > 0 ? -0.1 : 0; break;
       }
     }
     for (const n of this.needles) {
@@ -319,9 +478,9 @@ export class ShipView {
       const t = Math.max(-0.02, Math.min(1.02, (n.value - n.min) / (n.max - n.min)));
       n.obj.rotation.z = -(n.start + n.sweep * t) - Math.PI / 2;
     }
-    this.compassCard.rotation.y = -s.yaw;
+    this.headingCard.rotation.z = -s.yaw;
     const coalK = s.tanks.coal / SHIP.caps.coal;
-    this.coalPile.scale.set(1, Math.max(0.05, coalK) * 0.7, 1);
+    this.coalPile.scale.set(1, Math.max(0.05, coalK) * 0.75, 1);
     this.coalPile.visible = coalK > 0.005;
     const wk = Math.max(0.02, Math.min(1, s.boiler.water / SHIP.caps.boilerWater));
     this.waterLevel.scale.y = wk;
@@ -330,10 +489,35 @@ export class ShipView {
     this.fireGlow.color.setRGB(fireK * 1.0, fireK * 0.45, fireK * 0.12);
     this.fireLight.intensity = fireK * (c.doorOpen ? 6 : 1.5) * (0.9 + Math.random() * 0.2);
     this.furnaceDoor.rotation.y = c.doorOpen ? -1.9 : 0;
-    this.lanternLight.intensity = c.lantern ? 8 : 0;
-    this.lanternBulb.emissiveIntensity = c.lantern ? 4 : 0;
-    const gasK = Math.sqrt(Math.max(0.3, Math.min(1, s.gas.envelope / 11500)));
-    this.envelope.scale.set(gasK, gasK, 1);
+    this.chestLid.rotation.z = c.chestOpen ? 1.25 : 0;
+    // flammes des brûleurs
+    const lit = c.pilotLit && s.balloon.fuel > 0;
+    const jitter = 0.85 + Math.random() * 0.3;
+    const main = Math.max(c.burnerMain, c.blast ? 1 : 0);
+    this.flamePilot.visible = lit;
+    this.flameReg.visible = lit && c.burnerReg > 0.02;
+    this.flameReg.scale.set(0.6 + c.burnerReg * 0.6, (0.2 + c.burnerReg * 0.9) * jitter, 0.6 + c.burnerReg * 0.6);
+    this.flameMain.visible = lit && main > 0.02;
+    this.flameMain.scale.set(0.6 + main * 0.6, (0.4 + main * 1.6) * jitter, 0.6 + main * 0.6);
+    this.burnerLight.intensity = lit ? (0.4 + c.burnerReg * 3 + main * 10) * jitter : 0;
+    // ballon : flasque quand l'air est froid
+    const warm = Math.max(0, Math.min(1, (s.balloon.temp - ambientTemp(w, s.pos.y) - 5) / 35));
+    const k = 0.86 + 0.14 * warm;
+    this.envelope.scale.set(0.95 + 0.05 * warm, k, 1);
+    this.envelope.position.y = SHIP.envelope.y - (1 - k) * SHIP.envelope.radius;
+    // électricité
+    if (Math.random() < dtReal * 8) this.flicker = s.electric.charge < 0.15 ? 0.4 + Math.random() * 0.6 : 1;
+    const elec = s.electric.lit ? Math.min(1, s.electric.charge * 6) * this.flicker : 0;
+    this.bulbMat.emissiveIntensity = elec * 3;
+    this.navRed.emissiveIntensity = elec * 3;
+    this.navGreen.emissiveIntensity = elec * 3;
+    if (this.isPlayer) {
+      // une seule lumière de cabine : dans les quartiers ou au poste, selon où se trouve la caméra
+      let below = false;
+      if (camWorld) below = this.group.worldToLocal(camWorld.clone()).y < -0.4;
+      this.cabinLight.position.set(0, below ? -0.75 : SHIP.roofY - 0.3, below ? -3.2 : -7.4);
+      this.cabinLight.intensity = elec * (below ? 3 : 2.5);
+    }
     if (this.clockHands) {
       const h = w.hours % 12, m = (w.hours % 1) * 60;
       this.clockHands.h.rotation.z = -(h / 12) * Math.PI * 2;
@@ -342,15 +526,129 @@ export class ShipView {
   }
 }
 
-function valveWheel(color = 0x8a6a2e): THREE.Object3D {
+/* ------------------------------------------------------------------ */
+/* Géométries                                                          */
+/* ------------------------------------------------------------------ */
+
+function outlineHalfWidth(z: number): number {
+  const o = [...fullOutline().filter(([x]) => x >= 0)].sort((a, b) => a[1] - b[1]);
+  for (let i = 0; i < o.length - 1; i++) {
+    const [x1, z1] = o[i], [x2, z2] = o[i + 1];
+    if (z >= z1 && z <= z2) return x1 + ((z - z1) / (z2 - z1 || 1)) * (x2 - x1);
+  }
+  return 0;
+}
+
+/** Coque lissée à partir du contour du pont : bordé, étrave et tableau arrière en « bateau ». */
+function hullGeometry(): THREE.BufferGeometry {
+  const ol = fullOutline();
+  const levels = [
+    { y: 0.0, sx: 1.0, sz: 1.0 },
+    { y: -0.9, sx: 1.03, sz: 0.99 },
+    { y: -1.9, sx: 1.0, sz: 0.97 },
+    { y: -2.8, sx: 0.9, sz: 0.93 },
+    { y: -3.35, sx: 0.5, sz: 0.8 },
+  ];
+  const rings = levels.map((l) => ol.map(([x, z]) => new THREE.Vector3(x * l.sx, l.y, z * l.sz)));
+  const pos: number[] = [], uv: number[] = [];
+  const perim: number[] = [0];
+  for (let i = 1; i <= ol.length; i++) perim.push(perim[i - 1] + Math.hypot(ol[i % ol.length][0] - ol[i - 1][0], ol[i % ol.length][1] - ol[i - 1][1]));
+  const tri = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, ua: number[], ub: number[], uc: number[]) => {
+    pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+    uv.push(...ua, ...ub, ...uc);
+  };
+  for (let l = 0; l < rings.length - 1; l++) {
+    for (let i = 0; i < ol.length; i++) {
+      const j = (i + 1) % ol.length;
+      const a = rings[l][i], b = rings[l][j], c = rings[l + 1][j], d = rings[l + 1][i];
+      const ua = [perim[i] / 2, a.y / 2], ub = [perim[i + 1] / 2, b.y / 2], uc = [perim[i + 1] / 2, c.y / 2], ud = [perim[i] / 2, d.y / 2];
+      tri(a, d, c, ua, ud, uc);
+      tri(a, c, b, ua, uc, ub);
+    }
+  }
+  // fond de cale
+  const keel = rings[rings.length - 1];
+  const faces = THREE.ShapeUtils.triangulateShape(keel.map((p) => new THREE.Vector2(p.x, p.z)), []);
+  for (const [a, b, c] of faces) tri(keel[a], keel[b], keel[c], [keel[a].x / 2, keel[a].z / 2], [keel[b].x / 2, keel[b].z / 2], [keel[c].x / 2, keel[c].z / 2]);
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  orientOutward(geo);
+  geo.computeVertexNormals();
+  return geo;
+}
+
+/** Retourne les triangles dont la normale pointe vers l'intérieur de la coque. */
+function orientOutward(geo: THREE.BufferGeometry) {
+  const p = geo.attributes.position as THREE.BufferAttribute;
+  const u = geo.attributes.uv as THREE.BufferAttribute;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3(), m = new THREE.Vector3();
+  for (let i = 0; i < p.count; i += 3) {
+    a.fromBufferAttribute(p, i); b.fromBufferAttribute(p, i + 1); c.fromBufferAttribute(p, i + 2);
+    n.subVectors(b, a).cross(m.subVectors(c, a));
+    const centroid = a.clone().add(b).add(c).divideScalar(3);
+    const out = new THREE.Vector3(centroid.x, centroid.y + 1.5, centroid.z * 0.3);
+    if (n.dot(out) < 0) {
+      for (const attr of [p, u]) {
+        const k = attr.itemSize;
+        for (let e = 0; e < k; e++) { const t = attr.getComponent(i + 1, e); attr.setComponent(i + 1, e, attr.getComponent(i + 2, e)); attr.setComponent(i + 2, e, t); }
+      }
+    }
+  }
+}
+
+/** Pont en planches suivant le contour, percé de l'écoutille. */
+function deckGeometry(): THREE.BufferGeometry {
+  const shape = new THREE.Shape(fullOutline().map(([x, z]) => new THREE.Vector2(x, z)));
+  const hole = new THREE.Path([
+    new THREE.Vector2(HATCH.x0, HATCH.zOpen), new THREE.Vector2(HATCH.x1, HATCH.zOpen),
+    new THREE.Vector2(HATCH.x1, HATCH.zTop), new THREE.Vector2(HATCH.x0, HATCH.zTop),
+  ]);
+  shape.holes.push(hole);
+  const geo = new THREE.ExtrudeGeometry(shape, { depth: SHIP.deckThickness, bevelEnabled: false });
+  geo.rotateX(Math.PI / 2);
+  const uv = geo.attributes.uv as THREE.BufferAttribute;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / 2, uv.getY(i) / 2);
+  return geo;
+}
+
+function railing(b: BoxDef): THREE.Object3D {
+  const M = mats();
+  const g = new THREE.Group();
+  const len = b.h.z * 2;
+  const top = mesh(new THREE.BoxGeometry(0.08, 0.07, len + 0.06), M.brass, false); top.position.y = SHIP.railHeight; g.add(top);
+  const mid = mesh(new THREE.BoxGeometry(0.04, 0.04, len), M.brass, false); mid.position.y = SHIP.railHeight * 0.5; g.add(mid);
+  const n = Math.max(1, Math.round(len / 1.3));
+  for (let i = 0; i <= n; i++) {
+    const post = mesh(new THREE.CylinderGeometry(0.035, 0.035, SHIP.railHeight, 6), M.brass, false);
+    post.position.set(0, SHIP.railHeight / 2, -len / 2 + (i / n) * len);
+    g.add(post);
+  }
+  g.position.set(b.c.x, 0, b.c.z);
+  g.rotation.y = b.yaw ?? 0;
+  return g;
+}
+
+/* ------------------------------------------------------------------ */
+/* Modèles des commandes (tous posés sur un support, rien dans le vide) */
+/* ------------------------------------------------------------------ */
+
+function valveWheel(color: number, wallMount: boolean): THREE.Object3D {
   const M = mats();
   const g = new THREE.Group();
   const spin = new THREE.Group();
-  const ring = mesh(new THREE.TorusGeometry(0.14, 0.022, 6, 18), new THREE.MeshStandardMaterial({ color, metalness: 0.6, roughness: 0.4 }), false);
+  const ring = mesh(new THREE.TorusGeometry(0.12, 0.02, 6, 18), new THREE.MeshStandardMaterial({ color, metalness: 0.6, roughness: 0.4 }), false);
   spin.add(ring);
-  for (let k = 0; k < 3; k++) { const sp = mesh(new THREE.BoxGeometry(0.02, 0.28, 0.02), M.brass, false); sp.rotation.z = (k * Math.PI) / 3; spin.add(sp); }
-  const stem = mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.2, 6), M.iron, false); stem.rotation.x = Math.PI / 2; stem.position.z = -0.1; g.add(stem);
+  for (let k = 0; k < 3; k++) { const sp = mesh(new THREE.BoxGeometry(0.018, 0.24, 0.018), M.brass, false); sp.rotation.z = (k * Math.PI) / 3; spin.add(sp); }
+  const hub = mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.05, 8), M.brass, false); hub.rotation.x = Math.PI / 2; spin.add(hub);
   g.add(spin);
+  if (wallMount) {
+    const stem = mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.18, 6), M.iron, false); stem.rotation.x = Math.PI / 2; stem.position.z = -0.09; g.add(stem);
+  } else {
+    // vanne sur son corps, posée sur le pupitre
+    const body = mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.15, 8), M.iron, false); body.position.set(0, -0.08, -0.04); g.add(body);
+    const stem = mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.06, 6), M.iron, false); stem.rotation.x = Math.PI / 2; stem.position.z = -0.03; g.add(stem);
+  }
   g.userData.moving = spin;
   return g;
 }
@@ -358,13 +656,38 @@ function valveWheel(color = 0x8a6a2e): THREE.Object3D {
 function lever(knobColor?: number): THREE.Object3D {
   const M = mats();
   const g = new THREE.Group();
-  const base = mesh(new THREE.BoxGeometry(0.12, 0.06, 0.2), M.iron, false); base.position.y = -0.12; g.add(base);
+  const base = mesh(new THREE.BoxGeometry(0.1, 0.05, 0.2), M.iron, false); base.position.y = -0.1; g.add(base);
+  const slot = mesh(new THREE.BoxGeometry(0.03, 0.052, 0.16), M.blackIron, false); slot.position.y = -0.099; g.add(slot);
   const arm = new THREE.Group();
-  const rod = mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.32, 6), M.brass, false); rod.position.y = 0.06; arm.add(rod);
-  const knob = mesh(new THREE.SphereGeometry(0.045, 8, 6), knobColor ? new THREE.MeshStandardMaterial({ color: knobColor, roughness: 0.5 }) : M.darkWood, false); knob.position.y = 0.22; arm.add(knob);
-  arm.position.y = -0.12;
+  const rod = mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.28, 6), M.brass, false); rod.position.y = 0.14; arm.add(rod);
+  const knob = mesh(new THREE.SphereGeometry(0.04, 8, 6), knobColor ? new THREE.MeshStandardMaterial({ color: knobColor, roughness: 0.5 }) : M.darkWood, false); knob.position.y = 0.29; arm.add(knob);
+  arm.position.y = -0.1;
   g.add(arm);
   g.userData.moving = arm;
+  return g;
+}
+
+function toggle(color: number): THREE.Object3D {
+  const M = mats();
+  const g = new THREE.Group();
+  const plate = mesh(new THREE.BoxGeometry(0.12, 0.03, 0.14), M.brass, false); plate.position.y = -0.1; g.add(plate);
+  const arm = new THREE.Group();
+  const rod = mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.1, 6), M.iron, false); rod.position.y = 0.05; arm.add(rod);
+  const tip = mesh(new THREE.SphereGeometry(0.025, 8, 6), new THREE.MeshStandardMaterial({ color, roughness: 0.4 }), false); tip.position.y = 0.1; arm.add(tip);
+  arm.position.y = -0.085;
+  g.add(arm);
+  g.userData.moving = arm;
+  return g;
+}
+
+function pullHandle(): THREE.Object3D {
+  const M = mats();
+  const g = new THREE.Group();
+  const moving = new THREE.Group();
+  const cord = mesh(new THREE.CylinderGeometry(0.008, 0.008, SHIP.roofY - 2.05, 4), M.darkWood, false); cord.position.y = (SHIP.roofY - 2.05) / 2; moving.add(cord);
+  const handle = mesh(new THREE.TorusGeometry(0.05, 0.012, 6, 12), M.darkWood, false); moving.add(handle);
+  g.add(moving);
+  g.userData.moving = moving;
   return g;
 }
 
@@ -372,45 +695,48 @@ function helmWheel(): THREE.Object3D {
   const M = mats();
   const g = new THREE.Group();
   const spin = new THREE.Group();
-  spin.add(mesh(new THREE.TorusGeometry(0.42, 0.035, 8, 28), M.darkWood, false));
+  spin.add(mesh(new THREE.TorusGeometry(0.32, 0.03, 8, 28), M.darkWood, false));
   for (let k = 0; k < 8; k++) {
-    const sp = mesh(new THREE.CylinderGeometry(0.02, 0.02, 1.05, 6), M.darkWood, false);
+    const sp = mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.82, 6), M.darkWood, false);
     sp.rotation.z = (k * Math.PI) / 8;
     spin.add(sp);
   }
-  spin.add(mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.1, 10).rotateX(Math.PI / 2), M.brass, false));
-  const post = mesh(new THREE.BoxGeometry(0.18, 1.1, 0.18), M.darkWood); post.position.set(0, -0.6, 0.12);
-  g.add(spin, post);
+  spin.add(mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.12, 10).rotateX(Math.PI / 2), M.brass, false));
+  const axle = mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.2, 8).rotateX(Math.PI / 2), M.iron, false); axle.position.z = -0.1;
+  const stand = mesh(new THREE.BoxGeometry(0.1, 0.2, 0.1), M.brass, false); stand.position.set(0, -0.08, -0.14);
+  g.add(spin, axle, stand);
+  g.rotation.x = -0.45;
   g.userData.moving = spin;
   return g;
 }
 
 function manualTexture(): THREE.CanvasTexture {
-  const { ctx: g, texture } = textCanvas(440, 520);
-  g.fillStyle = '#e4d6b0'; g.fillRect(0, 0, 440, 520);
+  const { ctx: g, texture } = textCanvas(460, 540);
+  g.fillStyle = '#e4d6b0'; g.fillRect(0, 0, 460, 540);
   g.fillStyle = '#2a1a0c'; g.textAlign = 'left';
-  g.font = 'bold 24px Georgia'; g.fillText('Note du précédent capitaine', 20, 40);
-  g.font = '17px Georgia';
+  g.font = 'bold 23px Georgia'; g.fillText('Note du précédent capitaine', 18, 36);
+  g.font = '16px Georgia';
   const lines = [
-    '• Pelle : prendre à la soute, jeter au foyer (E).',
-    '  Foyer éteint ? E avec du charbon dedans.',
-    '• TIRAGE : plus d\'air = feu plus vif.',
-    '• Garder la pression vers 8–11 bar.',
-    '  Au-delà de 12 la soupape crache.',
-    '• INJECTEUR : remplit la chaudière.',
-    '  Surveillez le verre d\'eau !',
+    'LE BALLON (à l\'arrière du pont, en haut) :',
+    '• Il porte grâce à l\'air CHAUD. Plus chaud = monte.',
+    '• VEILLEUSE allumée, sinon pas de brûleur.',
+    '• BRÛLEUR RÉGUL. : chauffe continue (croisière).',
+    '• GROS BRÛLEUR : coup de chauffe, gourmand.',
+    '• SOUPAPE : vide l\'air chaud = descendre.',
+    '• Au-delà de 120 °C, l\'enveloppe s\'abîme.',
+    '• LEST : vidanger pour monter d\'urgence.',
+    'LA VAPEUR (chaufferie) :',
+    '• Pelleter (soute → foyer). TIRAGE = feu vif.',
+    '• Pression 8–11 bar. INJECTEUR : eau.',
     '• RÉGULATEUR + MARCHE : hélices.',
-    '• GAZ → BALLON : monter.',
-    '  PURGE, ou COMPRESSEUR : descendre.',
-    '• LEST : vidanger pour monter.',
-    '• AMARRES : à l\'arrêt, près d\'un ponton.',
-    '• Maintenez clic gauche / droit sur',
-    '  une vanne, ou la molette.',
-    '• Ne descendez JAMAIS dans la brume.',
+    '• ALTERNATEUR : charge les accus (lumière).',
+    'COMMANDES : maintenir le clic gauche et',
+    'glisser la souris dans le sens voulu.',
+    'Barre : E pour prendre le poste.',
     '',
-    '  Bonne route. — A.',
+    'Ne descendez JAMAIS dans la brume. — A.',
   ];
-  lines.forEach((l, i) => g.fillText(l, 20, 80 + i * 25));
+  lines.forEach((l, i) => g.fillText(l, 18, 66 + i * 26));
   return texture;
 }
 
@@ -420,16 +746,18 @@ function bakeStatic(root: THREE.Group): THREE.Object3D[] {
   const details: THREE.Object3D[] = [];
   const byMat = new Map<string, { mat: THREE.Material; small: boolean; geos: THREE.BufferGeometry[]; shadow: boolean }>();
   const victims: THREE.Mesh[] = [];
+  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
   root.traverse((o) => {
     const m = o as THREE.Mesh;
     if (!m.isMesh || Array.isArray(m.material)) return;
     for (let a: THREE.Object3D | null = o; a && a !== root; a = a.parent) if (a.userData.dynamic) return;
     if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
-    const scale = new THREE.Vector3().setFromMatrixScale(m.matrixWorld);
+    const local = new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld);
+    const scale = new THREE.Vector3().setFromMatrixScale(local);
     const small = m.geometry.boundingSphere!.radius * Math.max(scale.x, scale.y, scale.z) < 0.7;
     const key = m.material.uuid + (small ? ':s' : '');
     const entry = byMat.get(key) ?? { mat: m.material, small, geos: [], shadow: false };
-    entry.geos.push(m.geometry.clone().applyMatrix4(m.matrixWorld));
+    entry.geos.push(m.geometry.clone().applyMatrix4(local));
     entry.shadow ||= m.castShadow && !small;
     byMat.set(key, entry);
     victims.push(m);

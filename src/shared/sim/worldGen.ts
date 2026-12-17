@@ -20,6 +20,7 @@ export interface PierDef {
   slots: Vec3[];
   coalChute: Vec3;
   waterPipe: Vec3;
+  /** Pompe à gaz des brûleurs. */
   gasPump: Vec3;
   board: Vec3;
   boardYaw: number;
@@ -148,22 +149,22 @@ function generateCity(rng: Rng, s: (typeof CITY_SPECS)[number]): CityDef {
     const r = rightOf(yaw);
     const lateral = rng.range(-half * 0.4, half * 0.4);
     const root = vadd(vadd(center, vscale(dir, half)), vscale(r, lateral));
-    const length = 40, width = 4;
+    const length = 34, width = 4;
     const at = (along: number, side: number, y = 0) => {
       const p = vadd(vadd(root, vscale(dir, along)), vscale(r, side));
       p.y = center.y + y;
       return p;
     };
-    const berthPos = at(22, width / 2 + SHIP_HALF_WIDTH + 0.2);
+    const berthPos = at(19, width / 2 + SHIP_HALF_WIDTH + 0.25);
     const slots: Vec3[] = [];
-    for (const along of [24, 26, 28, 30, 32, 34]) slots.push(at(along, -1.0));
+    for (const along of [21, 23, 25, 27, 29, 31]) slots.push(at(along, -1.0));
     piers.push({
       root, dir, yaw, length, width,
       berth: { pos: berthPos, yaw },
       slots,
-      coalChute: at(16, 1.5, 1.0),
-      waterPipe: at(13.5, 1.5, 1.0),
-      gasPump: at(11, 1.5, 1.0),
+      coalChute: at(14, 1.5, 1.0),
+      waterPipe: at(12, 1.5, 1.0),
+      gasPump: at(10, 1.5, 1.0),
       board: at(5, -1.7, 1.4),
       boardYaw: yaw + Math.PI / 2,
     });
@@ -173,7 +174,7 @@ function generateCity(rng: Rng, s: (typeof CITY_SPECS)[number]): CityDef {
   for (let i = 0; i <= n; i += 2) for (let j = 0; j <= n; j += 2) {
     lamps.push(v3(center.x - half + i * cell + 0.6, center.y, center.z - half + j * cell + 0.6));
   }
-  for (const p of piers) for (const along of [6, 20, 38]) {
+  for (const p of piers) for (const along of [6, 18, 32]) {
     const q = vadd(vadd(p.root, vscale(p.dir, along)), vscale(rightOf(p.yaw), -1.85));
     q.y = center.y;
     lamps.push(q);
@@ -182,7 +183,7 @@ function generateCity(rng: Rng, s: (typeof CITY_SPECS)[number]): CityDef {
   return { id: s.id, name: s.name, center, half, cell, houses, towers, piers, lamps, coalPrice: s.coal, produces: [...s.produces], hasClock: s.clock };
 }
 
-const SHIP_HALF_WIDTH = 3.5;
+const SHIP_HALF_WIDTH = 3.3;
 
 /** Points de la grille de rues (intersections) d'une ville. */
 export function streetNode(c: CityDef, i: number, j: number): Vec3 {

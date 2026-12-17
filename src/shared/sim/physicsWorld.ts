@@ -19,7 +19,7 @@ export class PhysicsWorld {
   private controller: RAPIER.KinematicCharacterController;
   /** Colliders des dirigeables : sans corps rigide (le contrôleur de personnage de Rapier
    *  se bloque sur les corps cinématiques) ; on les replace nous-mêmes à chaque tick. */
-  private shipParts = new Map<string, { col: RAPIER.Collider; local: Vec3 }[]>();
+  private shipParts = new Map<string, { col: RAPIER.Collider; local: Vec3; yaw: number }[]>();
   private shipPose = new Map<string, { pos: Vec3; yaw: number }>();
   private colliderOwner = new Map<number, { kind: 'ship' | 'crate' | 'player' | 'static'; id: string }>();
   private playerColliders = new Map<string, RAPIER.Collider>();
@@ -91,11 +91,11 @@ export class PhysicsWorld {
   }
 
   addShip(id: string, pos: Vec3, yaw: number) {
-    const parts: { col: RAPIER.Collider; local: Vec3 }[] = [];
+    const parts: { col: RAPIER.Collider; local: Vec3; yaw: number }[] = [];
     for (const b of SHIP_COLLIDERS) {
-      const col = this.box(localToWorld(b.c, pos, yaw), b.h, yaw);
+      const col = this.box(localToWorld(b.c, pos, yaw), b.h, yaw + (b.yaw ?? 0));
       this.colliderOwner.set(col.handle, { kind: 'ship', id });
-      parts.push({ col, local: b.c });
+      parts.push({ col, local: b.c, yaw: b.yaw ?? 0 });
     }
     this.shipParts.set(id, parts);
     this.shipPose.set(id, { pos: { ...pos }, yaw });
@@ -108,7 +108,7 @@ export class PhysicsWorld {
     const q = yawQuat(yaw);
     for (const p of parts) {
       p.col.setTranslation(localToWorld(p.local, pos, yaw));
-      p.col.setRotation(q);
+      p.col.setRotation(p.yaw ? yawQuat(yaw + p.yaw) : q);
     }
   }
 
@@ -133,7 +133,7 @@ export class PhysicsWorld {
       if (!pose || !parts) return;
       const local = { x: place.local.x, y: place.local.y + h, z: place.local.z };
       col = this.box(localToWorld(local, pose.pos, pose.yaw), { x: h, y: h, z: h }, pose.yaw);
-      parts.push({ col, local });
+      parts.push({ col, local, yaw: 0 });
     } else {
       col = this.box({ x: place.world.x, y: place.world.y + h, z: place.world.z }, { x: h, y: h, z: h }, place.yaw);
     }

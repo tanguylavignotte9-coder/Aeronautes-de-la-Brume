@@ -12,9 +12,21 @@ export interface PlayerInput {
   /** Regard (le client est autoritaire sur sa caméra). */
   yaw: number;
   pitch: number;
-  /** Ajustement continu de la commande visée : +1 (clic gauche maintenu), -1 (clic droit), 0. */
-  adjust: number;
+  /** Commandes du poste de pilotage (si le joueur tient la barre). */
+  pilot: PilotInput | null;
 }
+
+/** Axes -1..1 (vitesse de déplacement des commandes) et commandes maintenues. */
+export interface PilotInput {
+  throttle: number;
+  rudder: number;
+  burnerReg: number;
+  blast: boolean;
+  vent: boolean;
+  ballast: boolean;
+}
+
+export type PilotAction = 'exit' | 'reverseUp' | 'reverseDown' | 'whistle' | 'moor' | 'lights';
 
 export type ClientCommand =
   | { kind: 'join'; playerId: string; name: string }
@@ -22,8 +34,12 @@ export type ClientCommand =
   /** Action ponctuelle sur l'objet visé (E / clic). dir = +1 ou -1 pour les commandes à crans. */
   | { kind: 'use'; playerId: string; dir: 1 | -1 }
   /** Molette sur une commande. */
-  | { kind: 'nudge'; playerId: string; amount: number };
+  | { kind: 'nudge'; playerId: string; amount: number }
+  /** Glisser une vanne / un levier (clic maintenu + souris). amount en fraction de la course. */
+  | { kind: 'drag'; playerId: string; target: string; amount: number }
+  /** Action ponctuelle au poste de pilotage. */
+  | { kind: 'pilot'; playerId: string; action: PilotAction };
 
 export const emptyInput = (): PlayerInput => ({
-  moveX: 0, moveZ: 0, run: false, jump: false, yaw: 0, pitch: 0, adjust: 0,
+  moveX: 0, moveZ: 0, run: false, jump: false, yaw: 0, pitch: 0, pilot: null,
 });

@@ -3,7 +3,7 @@ import type { GameConnection } from '../shared/net/connection';
 import type { PlayerInput } from '../shared/protocol';
 import type { ShipState } from '../shared/sim/state';
 import { PLAYER_EYE, FOG_TOP } from '../shared/constants';
-import { SHIP_CARGO_SLOTS, CRATE_SIZE, SHIP_CONTROLS } from '../shared/sim/shipLayout';
+import { SHIP_CARGO_SLOTS, CRATE_SIZE, SHIP_CONTROLS, SHIP, controlDef } from '../shared/sim/shipLayout';
 import { localToWorld } from '../shared/math';
 import { Environment } from './render/Environment';
 import { CityView } from './render/CityView';
@@ -51,6 +51,8 @@ export class Game {
   private boardTimer = 0;
   private time = 0;
   private fadeEl = document.getElementById('fade')!;
+  private crosshair = document.getElementById('crosshair');
+  private dragTarget: string | null = null;
   readonly quality: QualitySettings = loadQuality();
   readonly perf: PerfMonitor;
   private gpu: GpuTimer;
@@ -167,14 +169,50 @@ export class Game {
     // ----- entrées -> commandes -----
     const inp = this.input;
     if (me.carryYaw !== this.lastCarry) { inp.yaw += me.carryYaw - this.lastCarry; this.lastCarry = me.carryYaw; }
+    const piloting = !!me.piloting;
+    const shift = inp.keys.has('ShiftLeft') || inp.keys.has('ShiftRight');
     const input: PlayerInput = {
       moveX: inp.axis('KeyA', 'KeyD'), moveZ: inp.axis('KeyS', 'KeyW'),
-      run: inp.keys.has('ShiftLeft') || inp.keys.has('ShiftRight'), jump: inp.keys.has('Space'),
-      yaw: inp.yaw, pitch: inp.pitch, adjust: inp.lmb ? 1 : inp.rmb ? -1 : 0,
+      run: shift, jump: inp.keys.has('Space'),
+      yaw: inp.yaw, pitch: inp.pitch, pilot: null,
     };
-    if (!inp.locked) { input.moveX = input.moveZ = 0; input.adjust = 0; }
+    if (piloting) {
+      // au poste : ZQSD et les autres touches manœuvrent le dirigeable
+      input.pilot = {
+        throttle: inp.axis('KeyS', 'KeyW'), rudder: inp.axis('KeyA', 'KeyD'), burnerReg: inp.axis('KeyF', 'KeyR'),
+        blast: inp.keys.has('Space'), vent: shift, ballast: inp.keys.has('KeyB'),
+      };
+      input.moveX = input.moveZ = 0; input.jump = false; input.run = false;
+    }
+    if (!inp.locked) { input.moveX = input.moveZ = 0; input.jump = false; input.pilot = null; }
     conn.send({ kind: 'input', playerId: me.id, input });
-    for (const p of inp.takePresses()) conn.send({ kind: 'use', playerId: me.id, dir: p === 'use-' ? -1 : 1 });
+    const focusParts = me.focus?.split(':') ?? [];
+    const focusDef = focusParts[0] === 'ship' ? controlDef(focusParts[2]) : undefined;
+    for (const p of inp.takePresses()) {
+      if (p === 'interact' && piloting) { conn.send({ kind: 'pilot', playerId: me.id, action: 'exit' }); continue; }
+      if (p === 'click' && focusDef?.interaction === 'drag') {
+        // maintenir le clic et glisser : la souris manœuvre la commande
+        inp.dragging = true;
+        this.dragTarget = me.focus;
+        continue;
+      }
+      if (p === 'click' && focusDef?.kind === 'helm') continue;
+      conn.send({ kind: 'use', playerId: me.id, dir: 1 });
+    }
+    for (const code of inp.takeCodes()) {
+      if (!piloting) continue;
+      const action = ({ KeyT: 'reverseUp', KeyG: 'reverseDown', KeyH: 'whistle', KeyM: 'moor', Semicolon: 'moor', KeyL: 'lights' } as const)[code as 'KeyT'];
+      if (action) conn.send({ kind: 'pilot', playerId: me.id, action });
+    }
+    const drag = inp.takeDrag();
+    if (inp.dragging) {
+      if (!this.dragTarget || me.focus !== this.dragTarget) { inp.dragging = false; this.dragTarget = null; }
+      else {
+        const def = controlDef(this.dragTarget.split(':')[2]);
+        const amount = (def?.axis === 'x' ? drag.dx : -drag.dy) * 0.004;
+        if (amount) conn.send({ kind: 'drag', playerId: me.id, target: this.dragTarget, amount });
+      }
+    } else this.dragTarget = null;
     const wheel = inp.takeWheel();
     if (wheel) conn.send({ kind: 'nudge', playerId: me.id, amount: wheel });
 
@@ -190,7 +228,7 @@ export class Game {
         this.ships.set(s.id, v);
         this.scene.add(v.group);
       }
-      v.update(s, st, dt, this.shipPose(s, alpha));
+      v.update(s, st, dt, this.shipPose(s, alpha), this.camera.position);
       v.setDetail(v.group.position.distanceToSquared(this.camera.position) < 150 * 150);
     }
 
@@ -239,7 +277,7 @@ export class Game {
     // ----- caméra -----
     const pp = conn.prev.players[me.id] ?? me.pos;
     const feet = new THREE.Vector3(lerp(pp.x, me.pos.x, alpha), lerp(pp.y, me.pos.y, alpha), lerp(pp.z, me.pos.z, alpha));
-    const moving = inp.locked && (input.moveX !== 0 || input.moveZ !== 0) && me.grounded && !me.sequence;
+    const moving = inp.locked && !piloting && (input.moveX !== 0 || input.moveZ !== 0) && me.grounded && !me.sequence;
     this.bob += dt * (moving ? (input.run ? 11 : 7.5) : 0);
     const bobY = moving ? Math.sin(this.bob) * 0.04 : 0;
     const eye = feet.clone().add(new THREE.Vector3(0, PLAYER_EYE + bobY, 0));
@@ -304,9 +342,10 @@ export class Game {
         altitudeWind: Math.max(0, (camPos.y - FOG_TOP) / 40) + Math.hypot(st.wind.x, st.wind.z) * 0.5,
         fireK: myShip.fire.lit ? Math.min(1, myShip.fire.temp / 1100) : 0,
         doorOpen: myShip.controls.doorOpen, distFurnace: w(furnace),
-        safety: myShip.boiler.safetyOpen, distBoiler: w({ x: 0, y: 2.5, z: 9.5 }),
+        safety: myShip.boiler.safetyOpen, distBoiler: w({ x: 0.6, y: 2.6, z: 7.2 }),
         whistle: myShip.controls.whistle > 0 && myShip.boiler.pressure > 0.5,
-        rpm: myShip.engine.rpm, distEngine: w({ x: 0, y: 1, z: 11 }),
+        rpm: myShip.engine.rpm, distEngine: w({ x: 0, y: 1, z: 9.4 }),
+        burner: myShip.balloon.heatKW / 3300, distBurner: w(SHIP.burner),
         inFog: camPos.y < FOG_TOP, walking: moving, running: input.run,
         shipMotion: Math.abs(myShip.yawRate) * 20 + Math.abs(myShip.vel.y),
       });
@@ -321,6 +360,11 @@ export class Game {
     // fondu (yeux qui se ferment)
     this.fadeEl.style.opacity = String(me.blackout);
     this.fadeEl.style.transition = 'none';
+    // point de visée
+    if (this.crosshair) {
+      this.crosshair.style.display = inp.locked && !me.sequence ? 'block' : 'none';
+      this.crosshair.className = inp.dragging ? 'drag' : me.focus ? 'focus' : '';
+    }
 
     const tRender0 = performance.now();
     this.gpu.poll();
@@ -358,11 +402,17 @@ export class Game {
     if (s.controls.whistle > 0 && s.boiler.pressure > 0.5 && Math.random() < dt * 30) {
       this.particles.emit(world(v.whistlePos), new THREE.Vector3(0, 4, 0), { life: 1.2, size: 0.25, grow: 1.2, color: 0xffffff, alpha: 0.45, spread: 0.6 });
     }
-    if (s.controls.ventValve > 0.05 && Math.random() < dt * 20 * s.controls.ventValve) {
-      this.particles.emit(world(new THREE.Vector3(0, 18.4, 0)), new THREE.Vector3(0, 3, 0), { life: 2, size: 0.6, grow: 1.5, color: 0xd8e0c8, alpha: 0.25, spread: 0.8 });
+    const vent = Math.max(s.controls.ventValve, s.controls.ventPull ? 1 : 0);
+    if (vent > 0.05 && s.balloon.temp > 30 && Math.random() < dt * 20 * vent) {
+      this.particles.emit(world(v.ventTop), new THREE.Vector3(0, 3, 0), { life: 2, size: 0.8, grow: 1.5, color: 0xe8e4d8, alpha: 0.18, spread: 1.2 });
     }
-    if (s.controls.ballastValve > 0.05 && s.tanks.ballast > 0 && Math.random() < dt * 30 * s.controls.ballastValve) {
-      this.particles.emit(world(new THREE.Vector3(1.5, -1.8, -3)), new THREE.Vector3(0, -6, 0), { life: 1.5, size: 0.2, grow: 0.4, color: 0x9ab0b8, alpha: 0.5, spread: 0.4 });
+    const ballast = Math.max(s.controls.ballastValve, s.controls.ballastPull ? 1 : 0);
+    if (ballast > 0.05 && s.tanks.ballast > 0 && Math.random() < dt * 30 * ballast) {
+      this.particles.emit(world(v.ballastOutlet), new THREE.Vector3(0, -6, 0), { life: 1.5, size: 0.2, grow: 0.4, color: 0x9ab0b8, alpha: 0.5, spread: 0.4 });
+    }
+    const main = Math.max(s.controls.burnerMain, s.controls.blast ? 1 : 0);
+    if (s.controls.pilotLit && main > 0.3 && Math.random() < dt * 25 * main) {
+      this.particles.emit(world(v.burnerPos.clone().setY(v.burnerPos.y + 1.2)), new THREE.Vector3(0, 5, 0), { life: 0.35, size: 0.35, grow: 1.4, color: 0xffa040, alpha: 0.5, spread: 0.2 });
     }
   }
 
@@ -431,7 +481,8 @@ export class Game {
     const cargo = ship.cargoSlots.filter(Boolean).map((id) => st.crates[id!]).filter(Boolean);
     const lines = [
       `Bourse : ${me.money} couronnes`,
-      `Charbon ${Math.round(ship.tanks.coal)} kg · Eau ${Math.round(ship.tanks.water)} kg · Gaz ${Math.round(ship.gas.tank)} m³`,
+      `Charbon ${Math.round(ship.tanks.coal)} kg · Eau ${Math.round(ship.tanks.water)} kg · Gaz ${Math.round(ship.balloon.fuel)} kg`,
+      `Ballon ${Math.round(ship.balloon.temp)} °C, enveloppe ${Math.round((1 - ship.balloon.damage) * 100)} % · Accus ${Math.round(ship.electric.charge * 100)} %`,
       `Coque ${Math.round(ship.hull * 100)} % · Chaudière ${Math.round((1 - ship.boiler.damage) * 100)} %`,
       'Cargaison :',
       ...(cargo.length ? cargo.map((c) => `  ${c.cargo} → ${this.conn.def.cities.find((x) => x.id === c.to)?.name} (${c.reward} c.)`) : ['  (vide)']),
@@ -461,7 +512,7 @@ export class Game {
         ...(waiting.length ? [] : ['Aucune caisse en attente.']),
         '',
         `Charbon : ${city.coalPrice.toFixed(2)} c./kg`,
-        'Gaz : 0,03 c./m³ — Eau : 0,004 c./kg',
+        'Gaz des brûleurs : 0,12 c./kg — Eau : 0,004 c./kg',
       ];
       const key = lines.join('|');
       if (key === b.last) continue;
