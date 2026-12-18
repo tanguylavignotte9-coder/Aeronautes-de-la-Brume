@@ -1,7 +1,7 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import type { Vec3 } from '../math';
 import { rightOf, vadd, vscale, localToWorld } from '../math';
-import type { WorldDef } from './worldGen';
+import type { WorldDef, CityDef } from './worldGen';
 import { SHIP_COLLIDERS, CRATE_SIZE } from './shipLayout';
 import { PLAYER_HALF_HEIGHT, PLAYER_RADIUS } from '../constants';
 
@@ -40,13 +40,22 @@ export class PhysicsWorld {
     return this.world.createCollider(desc);
   }
 
+  /** Boîte posée dans le repère du quai : along (vers l'extérieur), lateral, y bas/haut. */
+  private portBox(c: CityDef, a0: number, a1: number, l0: number, l1: number, y0: number, y1: number) {
+    const f = c.port.dir, r = rightOf(c.port.yaw);
+    const a = (a0 + a1) / 2, l = (l0 + l1) / 2;
+    const p = vadd(vadd(c.port.root, vscale(f, a)), vscale(r, l));
+    this.box({ x: p.x, y: (y0 + y1) / 2, z: p.z }, { x: Math.abs(l1 - l0) / 2, y: (y1 - y0) / 2, z: Math.abs(a1 - a0) / 2 }, c.port.yaw);
+  }
+
   private buildStatic(def: WorldDef) {
     for (const c of def.cities) {
       const y = c.center.y;
       this.box({ x: c.center.x, y: y - 1.5, z: c.center.z }, { x: c.half, y: 1.5, z: c.half });
       for (const h of c.houses) this.box({ x: h.x, y: y + h.h / 2, z: h.z }, { x: h.w / 2, y: h.h / 2, z: h.d / 2 });
       for (const t of c.towers) if (t.bottom >= y - 1) this.box({ x: t.x, y: (t.top + t.bottom) / 2, z: t.z }, { x: t.w / 2, y: (t.top - t.bottom) / 2, z: t.d / 2 });
-      // garde-corps du pourtour, avec ouvertures pour les pontons
+      for (const st of c.stacks) this.box({ x: st.x, y: (y + st.y) / 2, z: st.z }, { x: 0.9, y: (st.y - y) / 2, z: 0.9 });
+      // garde-corps du pourtour (le côté du port s'ouvre sur le quai)
       const edges: { mid: Vec3; along: Vec3; out: Vec3 }[] = [
         { mid: { x: c.center.x + c.half, y, z: c.center.z }, along: { x: 0, y: 0, z: 1 }, out: { x: 1, y: 0, z: 0 } },
         { mid: { x: c.center.x - c.half, y, z: c.center.z }, along: { x: 0, y: 0, z: 1 }, out: { x: -1, y: 0, z: 0 } },
@@ -54,25 +63,29 @@ export class PhysicsWorld {
         { mid: { x: c.center.x, y, z: c.center.z - c.half }, along: { x: 1, y: 0, z: 0 }, out: { x: 0, y: 0, z: -1 } },
       ];
       for (const e of edges) {
-        const gaps: number[] = [];
-        for (const p of c.piers) {
-          if (Math.abs(p.dir.x - e.out.x) < 0.01 && Math.abs(p.dir.z - e.out.z) < 0.01) {
-            gaps.push((p.root.x - e.mid.x) * e.along.x + (p.root.z - e.mid.z) * e.along.z);
-          }
-        }
-        let start = -c.half;
-        const cuts = gaps.sort((a, b) => a - b).flatMap((g) => [g - 2.2, g + 2.2]);
-        cuts.push(c.half);
-        for (let i = 0; i < cuts.length; i += 2) {
-          const a = start, b = cuts[i];
-          if (b - a > 0.2) {
-            const m = vadd(e.mid, vscale(e.along, (a + b) / 2));
-            const yaw = e.along.x !== 0 ? 0 : Math.PI / 2;
-            this.box({ x: m.x, y: y + 0.55, z: m.z }, { x: (b - a) / 2, y: 0.55, z: 0.06 }, yaw);
-          }
-          start = cuts[i + 1];
-        }
+        if (Math.abs(e.out.x - c.port.dir.x) < 0.01 && Math.abs(e.out.z - c.port.dir.z) < 0.01) continue;
+        const yaw = e.along.x !== 0 ? 0 : Math.PI / 2;
+        this.box({ x: e.mid.x, y: y + 0.55, z: e.mid.z }, { x: c.half, y: 0.55, z: 0.06 }, yaw);
       }
+      // quai : dalle, garde-corps avec ouvertures vers les pontons
+      const P = c.port;
+      this.portBox(c, 0, P.depth, -P.halfLen, P.halfLen, y - 1, y);
+      const gaps = c.piers.map((p) => (p.root.x - P.root.x) * rightOf(P.yaw).x + (p.root.z - P.root.z) * rightOf(P.yaw).z).sort((a, b) => a - b);
+      let from = -P.halfLen;
+      for (const g of gaps) { this.portBox(c, P.depth - 0.12, P.depth, from, g - 2.2, y, y + 1.1); from = g + 2.2; }
+      this.portBox(c, P.depth - 0.12, P.depth, from, P.halfLen, y, y + 1.1);
+      for (const sgn of [-1, 1]) {
+        this.portBox(c, 0, P.depth, sgn * P.halfLen - 0.06, sgn * P.halfLen + 0.06, y, y + 1.1);
+        this.portBox(c, 0, 0.12, Math.min(sgn * c.half, sgn * P.halfLen), Math.max(sgn * c.half, sgn * P.halfLen), y, y + 1.1);
+      }
+      // halle aux marchandises : comptoirs, panneaux, colonnes
+      const lat = (v: Vec3) => (v.x - P.root.x) * rightOf(P.yaw).x + (v.z - P.root.z) * rightOf(P.yaw).z;
+      for (const st of [...c.hub.stalls.map((x) => x.counter), c.hub.reception]) {
+        const l = lat(st);
+        this.portBox(c, 2.1, 3.1, l - 4, l + 4, y, y + 1.1);
+        this.portBox(c, 0.9, 1.1, l - 5, l + 5, y, y + 4);
+      }
+      for (let l = -c.hub.halfLen - 4.5; l <= c.hub.halfLen + 4.51; l += 9) for (const a of [0.5, c.hub.depth - 0.4]) this.portBox(c, a - 0.18, a + 0.18, l - 0.18, l + 0.18, y, y + 7);
       for (const p of c.piers) {
         const mid = vadd(p.root, vscale(p.dir, p.length / 2));
         this.box({ x: mid.x, y: y - 0.25, z: mid.z }, { x: p.width / 2, y: 0.25, z: p.length / 2 }, p.yaw);

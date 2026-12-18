@@ -239,10 +239,9 @@ export class Game {
       if (!obj) { obj = crateMesh(c, conn.def); this.crates.set(c.id, obj); }
       if (c.loc.kind === 'city') {
         const loc = c.loc;
-        const pier = conn.def.cities.find((x) => x.id === loc.cityId)!.piers[loc.pier];
-        const p = pier.slots[loc.slot];
+        const slot = conn.def.cities.find((x) => x.id === loc.cityId)!.hub.slots[loc.slot];
         if (obj.parent !== this.scene) this.scene.add(obj);
-        obj.position.set(p.x, p.y, p.z); obj.rotation.set(0, pier.yaw, 0); obj.scale.setScalar(1);
+        obj.position.set(slot.pos.x, slot.pos.y, slot.pos.z); obj.rotation.set(0, slot.yaw, 0); obj.scale.setScalar(1);
       } else if (c.loc.kind === 'ship') {
         const v = this.ships.get(c.loc.shipId);
         if (v && obj.parent !== v.group) v.group.add(obj);
@@ -310,6 +309,13 @@ export class Game {
 
     // ----- particules -----
     for (const s of Object.values(st.ships)) this.shipParticles(s, dt);
+    // fumée des cheminées d'usine
+    for (const c of conn.def.cities) for (const p of c.stacks) {
+      if (Math.random() > dt * 6) continue;
+      const q = new THREE.Vector3(p.x, p.y + 0.5, p.z);
+      if (q.distanceToSquared(this.camera.position) > 1400 * 1400) continue;
+      this.particles.emit(q, new THREE.Vector3(1.2, 2.6, 0.4), { life: 10, size: 1.6, grow: 1.15, color: 0x2a2624, alpha: 0.5, spread: 0.8 });
+    }
     this.particles.update(dt, st.wind, 0.25 + 0.75 * (1 - night));
 
     // ----- évènements sonores -----
@@ -431,9 +437,8 @@ export class Game {
           if (v) { v.group.add(this.slotGhost); this.slotGhost.position.set(p.x, CRATE_SIZE / 2, p.z); this.slotGhost.rotation.set(0, 0, 0); this.slotGhost.visible = true; }
         } else {
           const city = this.conn.def.cities.find((c) => c.id === parts[2]);
-          const pier = city?.piers[Number(parts[3])];
-          const p = pier?.slots[Number(parts[4])];
-          if (p && pier) { this.scene.add(this.slotGhost); this.slotGhost.position.set(p.x, p.y + CRATE_SIZE / 2, p.z); this.slotGhost.rotation.set(0, pier.yaw, 0); this.slotGhost.visible = true; }
+          const slot = city?.hub.slots[Number(parts[3])];
+          if (slot) { this.scene.add(this.slotGhost); this.slotGhost.position.set(slot.pos.x, slot.pos.y + CRATE_SIZE / 2, slot.pos.z); this.slotGhost.rotation.set(0, slot.yaw, 0); this.slotGhost.visible = true; }
         }
       }
     }
@@ -503,26 +508,46 @@ export class Game {
 
   private updateBoards() {
     const st = this.conn.state;
+    const cityName = (id: string) => this.conn.def.cities.find((x) => x.id === id)?.name ?? id;
     for (const b of this.city.boards) {
       const city = this.conn.def.cities.find((c) => c.id === b.cityId)!;
-      const waiting = Object.values(st.crates).filter((c) => c.loc.kind === 'city' && c.loc.cityId === b.cityId && c.loc.pier === b.pier && c.deliveredAt === null && c.from === b.cityId);
-      const lines = [
-        `${city.name} — Affrètements`,
-        ...waiting.map((c) => `${c.cargo} → ${this.conn.def.cities.find((x) => x.id === c.to)?.name}  ${c.mass} kg  ${c.reward} c.`),
-        ...(waiting.length ? [] : ['Aucune caisse en attente.']),
-        '',
-        `Charbon : ${city.coalPrice.toFixed(2)} c./kg`,
-        'Gaz des brûleurs : 0,12 c./kg — Eau : 0,004 c./kg',
-      ];
-      const key = lines.join('|');
+      let title: string, lines: string[];
+      if (b.stall >= 0) {
+        const stall = city.hub.stalls[b.stall];
+        const waiting = Object.values(st.crates).filter((c) => c.loc.kind === 'city' && c.loc.cityId === b.cityId && c.deliveredAt === null
+          && city.hub.slots[c.loc.slot]?.stall === b.stall);
+        title = `${stall.trade} — affrètements`;
+        lines = [
+          ...waiting.map((c) => `${c.cargo} → ${cityName(c.to)}  ${c.mass} kg  ${c.reward} c.`),
+          ...(waiting.length ? [] : ['Aucune caisse en partance.']),
+          '',
+          'Portez la caisse jusqu\'à votre navire.',
+          'Payé à la livraison, réception de la halle',
+          'de destination.',
+        ];
+      } else {
+        const here = Object.values(st.crates).filter((c) => c.loc.kind === 'city' && c.loc.cityId === b.cityId && city.hub.slots[c.loc.slot]?.stall === -1);
+        title = `Réception — ${city.name}`;
+        lines = [
+          'Déposez ici les caisses adressées',
+          `à ${city.name}. Paiement comptant.`,
+          `Caisses reçues en attente d'enlèvement : ${here.length}`,
+          '',
+          `Charbon (goulottes des quais) : ${city.coalPrice.toFixed(2)} c./kg`,
+          'Gaz des brûleurs : 0,12 c./kg',
+          'Eau et lest : 0,004 c./kg',
+        ];
+      }
+      const key = title + '|' + lines.join('|');
       if (key === b.last) continue;
       b.last = key;
       const g = b.ctx;
-      g.fillStyle = '#d9c9a0'; g.fillRect(0, 0, 512, 384);
+      g.fillStyle = '#d9c9a0'; g.fillRect(0, 0, 512, 296);
+      g.strokeStyle = 'rgba(60,40,20,0.6)'; g.lineWidth = 3; g.strokeRect(6, 6, 500, 284);
       g.fillStyle = '#24160a'; g.textAlign = 'left';
-      g.font = 'bold 26px Georgia'; g.fillText(lines[0], 18, 40, 476);
-      g.font = '19px Georgia';
-      lines.slice(1).forEach((l, i) => g.fillText(l, 18, 80 + i * 30, 476));
+      g.font = 'bold 24px Georgia'; g.fillText(title, 18, 38, 476);
+      g.font = '17px Georgia';
+      lines.slice(0, 10).forEach((l, i) => g.fillText(l, 18, 70 + i * 23, 476));
       b.tex.needsUpdate = true;
     }
   }

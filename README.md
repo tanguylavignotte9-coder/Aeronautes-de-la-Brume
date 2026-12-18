@@ -72,9 +72,17 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
 - **Vapeur** : elle entraîne les hélices (régulateur + levier de marche) et un alternateur
   qui charge les accumulateurs : l'éclairage de bord s'éteint quand ils sont vides.
 - **Brume** : sous l'altitude 0 la coque se corrode, l'enveloppe se ronge, et l'on suffoque.
-- **Commerce** : chaque ponton propose des caisses étiquetées (destination, poids, prime).
-  Chargez-les sur le pont, volez jusqu'à la ville indiquée, amarrez-vous, déposez-les sur
-  le ponton : vous êtes payé. Achetez charbon, eau et gaz des brûleurs aux pontons.
+- **Villes** : chacune repose sur le sommet d'un ancien gratte-ciel (le « pied »), ceinturé
+  d'acier, d'où partent des contreforts qui portent une plateforme bien plus large, en
+  encorbellement. Brique noircie, cuivre, laiton, manufactures et leurs cheminées, usine à gaz.
+- **Port** : un grand quai longe un côté de la ville ; 7 pontons numérotés (QUAI 1 à 7) en
+  partent, chacun avec goulotte à charbon, eau et gaz des brûleurs. Les dirigeables PNJ
+  choisissent un ponton libre.
+- **Halle aux marchandises** : en amont des quais, sous une voûte de cuivre, trois sociétés
+  industrielles par ville tiennent un comptoir et y déposent leurs caisses (étiquette :
+  société, destination, poids, prime ; tableau des affrètements au comptoir). Portez la caisse
+  à la main de la halle jusqu'à votre navire, volez jusqu'à la ville indiquée, puis déposez-la
+  sur un emplacement de la **Réception** de sa halle : vous êtes payé comptant.
 - **Monde vivant** : cycle jour/nuit (1 h de jeu = 1 min), habitants aux routines
   (travail, taverne, retour chez soi), dirigeables marchands PNJ, réverbères, cloches.
 

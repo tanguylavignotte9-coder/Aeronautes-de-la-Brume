@@ -59,7 +59,8 @@ export interface ShipState {
 }
 
 export type CrateLoc =
-  | { kind: 'city'; cityId: string; pier: number; slot: number }
+  /** Posée dans la halle aux marchandises d'une ville (index dans hub.slots). */
+  | { kind: 'city'; cityId: string; slot: number }
   | { kind: 'ship'; shipId: string; slot: number }
   | { kind: 'held'; playerId: string }
   | { kind: 'gone' };
@@ -67,6 +68,8 @@ export type CrateLoc =
 export interface CrateState {
   id: string;
   cargo: string;
+  /** Société expéditrice. */
+  company: string;
   from: string;
   to: string;
   reward: number;

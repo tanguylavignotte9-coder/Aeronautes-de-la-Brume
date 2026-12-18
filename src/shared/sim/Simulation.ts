@@ -8,7 +8,7 @@ import { generateWorld, type WorldDef } from './worldGen';
 import { PhysicsWorld, initPhysics } from './physicsWorld';
 import { SHIP, SHIP_CARGO_SLOTS, SHIP_CONTROLS, CRATE_SIZE, controlDef, type ShipControlDef } from './shipLayout';
 import { newShip, stepShipSystems, stepShipMotion, findBerth, BALLOON } from './airship';
-import { stepEconomy, cityById, GAS_PRICE, WATER_PRICE } from './economy';
+import { stepEconomy, cityById, freeHubSlots, GAS_PRICE, WATER_PRICE } from './economy';
 import { spawnNpcs, stepNpcs, spawnAiShips, stepAiShip } from './npc';
 
 const SHOVEL_KG = 3;
@@ -18,8 +18,8 @@ type Target =
   | { kind: 'control'; ship: ShipState; def: ShipControlDef }
   | { kind: 'crate'; crate: CrateState }
   | { kind: 'shipSlot'; ship: ShipState; slot: number }
-  | { kind: 'citySlot'; cityId: string; pier: number; slot: number }
-  | { kind: 'facility'; cityId: string; pier: number; what: 'coal' | 'water' | 'gas' | 'board' };
+  | { kind: 'citySlot'; cityId: string; slot: number }
+  | { kind: 'facility'; cityId: string; pier: number; what: 'coal' | 'water' | 'gas' };
 
 /**
  * Simulation autoritaire. Elle ne dépend d'aucun rendu : elle peut tourner
@@ -305,19 +305,19 @@ export class Simulation {
       if (pos) consider(v3(pos.x, pos.y + CRATE_SIZE / 2, pos.z), CRATE_SIZE * 0.62, { kind: 'crate', crate: c });
     }
     for (const city of this.def.cities) {
-      if (Math.hypot(city.center.x - eye.x, city.center.z - eye.z) > city.half + 60) continue;
+      if (Math.hypot(city.center.x - eye.x, city.center.z - eye.z) > city.half + 140) continue;
       city.piers.forEach((pier, pi) => {
+        if (Math.hypot(pier.root.x - eye.x, pier.root.z - eye.z) > pier.length + 6) return;
         consider(pier.coalChute, 0.45, { kind: 'facility', cityId: city.id, pier: pi, what: 'coal' });
         consider(pier.waterPipe, 0.4, { kind: 'facility', cityId: city.id, pier: pi, what: 'water' });
         consider(pier.gasPump, 0.4, { kind: 'facility', cityId: city.id, pier: pi, what: 'gas' });
-        consider(pier.board, 0.6, { kind: 'facility', cityId: city.id, pier: pi, what: 'board' });
-        if (p.held.kind === 'crate') {
-          pier.slots.forEach((sl, si) => {
-            const occupied = Object.values(w.crates).some((c) => c.loc.kind === 'city' && c.loc.cityId === city.id && c.loc.pier === pi && c.loc.slot === si);
-            if (!occupied) consider(v3(sl.x, sl.y + 0.3, sl.z), 0.6, { kind: 'citySlot', cityId: city.id, pier: pi, slot: si });
-          });
-        }
       });
+      if (p.held.kind === 'crate' && Math.hypot(city.hub.center.x - eye.x, city.hub.center.z - eye.z) < city.hub.halfLen + 12) {
+        for (const si of freeHubSlots(w, city)) {
+          const sl = city.hub.slots[si].pos;
+          consider(v3(sl.x, sl.y + 0.3, sl.z), 0.6, { kind: 'citySlot', cityId: city.id, slot: si });
+        }
+      }
     }
     if (!best) return null;
     const b = best as { t: number; target: Target; r: number };
@@ -333,7 +333,7 @@ export class Simulation {
     if (c.loc.kind === 'city') {
       const loc = c.loc;
       const city = this.def.cities.find((x) => x.id === loc.cityId);
-      return city ? { ...city.piers[loc.pier].slots[loc.slot] } : null;
+      return city ? { ...city.hub.slots[loc.slot].pos } : null;
     }
     if (c.loc.kind === 'ship') {
       const s = this.state.ships[c.loc.shipId];
@@ -374,14 +374,16 @@ export class Simulation {
       case 'citySlot': {
         if (p.held.kind !== 'crate') return;
         const c = this.state.crates[p.held.crateId];
-        c.loc = { kind: 'city', cityId: t.cityId, pier: t.pier, slot: t.slot };
+        c.loc = { kind: 'city', cityId: t.cityId, slot: t.slot };
         p.held = { kind: 'none' };
         this.emit('crateDown', p.pos);
-        if (c.to === t.cityId && c.deliveredAt === null) {
+        const city = cityById(this.def, t.cityId);
+        // livraison : déposée à la réception de la ville destinataire
+        if (c.to === t.cityId && c.deliveredAt === null && city.hub.slots[t.slot].stall === -1) {
           c.deliveredAt = this.state.tick;
           p.money += c.reward;
           this.emit('coin', p.pos);
-          this.log(p, `Livré : ${c.cargo} à ${cityById(this.def, t.cityId).name}, +${c.reward} c.`);
+          this.log(p, `Livré : ${c.cargo} (${c.company}) à ${city.name}, +${c.reward} c.`);
         }
         return;
       }
@@ -460,7 +462,6 @@ export class Simulation {
   }
 
   private useFacility(p: PlayerState, t: Extract<Target, { kind: 'facility' }>) {
-    if (t.what === 'board') return;
     const ship = this.state.ships[p.shipId];
     const city = cityById(this.def, t.cityId);
     const pier = city.piers[t.pier];
@@ -561,9 +562,9 @@ export class Simulation {
       if (c) delete this.state.crates[c.id];
     }
     p.held = { kind: 'none' };
-    let pierIdx = 0;
     const taken = (i: number) => Object.values(this.state.ships).some((o) => o !== s && o.moored?.cityId === city.id && o.moored.pier === i);
-    if (taken(0)) pierIdx = 1;
+    let pierIdx = city.piers.findIndex((_, i) => !taken(i));
+    if (pierIdx < 0) pierIdx = 0;
     const pier = city.piers[pierIdx];
     if (s && !(s.moored?.cityId === city.id)) {
       s.pos = { ...pier.berth.pos }; s.yaw = pier.berth.yaw; s.vel = v3(); s.yawRate = 0;
@@ -608,13 +609,13 @@ export class Simulation {
     const seen = new Set<string>();
     for (const c of Object.values(this.state.crates)) {
       seen.add(c.id);
-      const sig = c.loc.kind === 'city' ? `c:${c.loc.cityId}:${c.loc.pier}:${c.loc.slot}` : c.loc.kind === 'ship' ? `s:${c.loc.shipId}:${c.loc.slot}` : c.loc.kind;
+      const sig = c.loc.kind === 'city' ? `c:${c.loc.cityId}:${c.loc.slot}` : c.loc.kind === 'ship' ? `s:${c.loc.shipId}:${c.loc.slot}` : c.loc.kind;
       if (this.crateSig.get(c.id) === sig) continue;
       this.crateSig.set(c.id, sig);
       if (c.loc.kind === 'city') {
         const loc = c.loc;
-        const pier = cityById(this.def, loc.cityId).piers[loc.pier];
-        this.phys.setCrate(c.id, { world: pier.slots[loc.slot], yaw: pier.yaw });
+        const sl = cityById(this.def, loc.cityId).hub.slots[loc.slot];
+        this.phys.setCrate(c.id, { world: sl.pos, yaw: sl.yaw });
       } else if (c.loc.kind === 'ship') {
         this.phys.setCrate(c.id, { shipId: c.loc.shipId, local: SHIP_CARGO_SLOTS[c.loc.slot] });
       } else this.phys.setCrate(c.id, null);
@@ -640,7 +641,7 @@ export function targetId(t: Target): string {
     case 'control': return `ship:${t.ship.id}:${t.def.kind}`;
     case 'crate': return `crate:${t.crate.id}`;
     case 'shipSlot': return `slot:ship:${t.ship.id}:${t.slot}`;
-    case 'citySlot': return `slot:city:${t.cityId}:${t.pier}:${t.slot}`;
+    case 'citySlot': return `slot:city:${t.cityId}:${t.slot}`;
     case 'facility': return `pier:${t.cityId}:${t.pier}:${t.what}`;
   }
 }

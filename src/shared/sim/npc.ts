@@ -9,7 +9,7 @@ import { newShip } from './airship';
 /* Habitants : routines quotidiennes le long des rues de la ville      */
 /* ------------------------------------------------------------------ */
 
-interface Poi { pos: Vec3; anchor: Vec3 }
+interface Poi { pos: Vec3; anchor: Vec3; via?: Vec3[] }
 
 function housePoi(c: CityDef, idx: number): Poi {
   const h = c.houses[idx];
@@ -20,11 +20,24 @@ function nodePoi(c: CityDef, i: number, j: number, jitter: Vec3 = v3()): Poi {
   const n = streetNode(c, i, j);
   return { pos: vadd(n, jitter), anchor: n };
 }
-function pierPoi(c: CityDef, p: number, along: number): Poi {
-  const pier = c.piers[p];
-  const pos = vadd(vadd(pier.root, vscale(pier.dir, along)), vscale(rightOf(pier.yaw), 0.4));
+/** Poste de travail sur le quai : devant un comptoir de la halle, ou au bout d'un ponton. */
+function portPoi(c: CityDef, r: number): Poi {
+  const P = c.port, right = rightOf(P.yaw);
+  const onPort = (along: number, lateral: number) => ({ ...vadd(vadd(P.root, vscale(P.dir, along)), vscale(right, lateral)), y: c.center.y });
+  const latOf = (v: Vec3) => (v.x - P.root.x) * right.x + (v.z - P.root.z) * right.z;
+  const spots = [...c.hub.stalls.map((s) => s.counter), c.hub.reception];
+  // passages libres entre les comptoirs de la halle
+  const gapOf = (l: number) => [-18, 0, 18].reduce((a, b) => (Math.abs(b - l) < Math.abs(a - l) ? b : a));
+  if (r % 3 !== 0) {
+    const l = latOf(spots[r % spots.length]);
+    const g = gapOf(l);
+    return { pos: onPort(4.6 + (r % 3) * 0.8, l + ((r >> 4) % 5) - 2), anchor: onPort(4.6, g), via: [onPort(-1.5, g)] };
+  }
+  const pier = c.piers[r % c.piers.length];
+  const g = gapOf(latOf(pier.root));
+  const pos = vadd(vadd(pier.root, vscale(pier.dir, 4 + (r % 9))), vscale(rightOf(pier.yaw), 0.4));
   pos.y = c.center.y;
-  return { pos, anchor: { ...pier.root, y: c.center.y } };
+  return { pos, anchor: onPort(c.port.depth - 2, latOf(pier.root)), via: [onPort(-1.5, g), onPort(c.hub.depth + 1, g)] };
 }
 
 function nearestNode(c: CityDef, p: Vec3): [number, number] {
@@ -37,7 +50,7 @@ function nearestNode(c: CityDef, p: Vec3): [number, number] {
 function route(c: CityDef, from: Poi, to: Poi): Vec3[] {
   const [i1, j1] = nearestNode(c, from.anchor);
   const [i2, j2] = nearestNode(c, to.anchor);
-  return [from.anchor, streetNode(c, i1, j1), streetNode(c, i2, j1), streetNode(c, i2, j2), to.anchor, to.pos].map((p) => ({ ...p }));
+  return [from.anchor, ...(from.via ? [...from.via].reverse() : []), streetNode(c, i1, j1), streetNode(c, i2, j1), streetNode(c, i2, j2), ...(to.via ?? []), to.anchor, to.pos].map((p) => ({ ...p }));
 }
 
 interface NpcPlan { home: number; work: Poi; tavern: number; npc: NpcState; at: Poi }
@@ -46,9 +59,9 @@ const plans = new WeakMap<NpcState, NpcPlan>();
 export function spawnNpcs(world: WorldState, def: WorldDef, rng: Rng) {
   for (const c of def.cities) {
     const homes = c.houses.map((h, i) => (h.kind === 'house' ? i : -1)).filter((i) => i >= 0);
-    const count = 14;
+    const count = 20;
     for (let k = 0; k < count; k++) {
-      const role: NpcState['role'] = k < 4 ? 'docker' : k < 7 ? 'merchant' : 'citizen';
+      const role: NpcState['role'] = k < 7 ? 'docker' : k < 10 ? 'merchant' : 'citizen';
       const home = rng.pick(homes);
       const at = housePoi(c, home);
       const npc: NpcState = {
@@ -67,8 +80,9 @@ function planFor(npc: NpcState, c: CityDef): NpcPlan {
     const homes = c.houses.map((h, i) => (h.kind === 'house' ? i : -1)).filter((i) => i >= 0);
     const home = homes[r % homes.length];
     let work: Poi;
-    if (npc.role === 'docker') work = pierPoi(c, r % c.piers.length, 4 + (r % 7));
-    else if (npc.role === 'merchant') work = nodePoi(c, 3 + (r % 2), 3 + ((r >> 3) % 2), v3(((r >> 5) % 5) - 2, 0, ((r >> 8) % 5) - 2));
+    const mid = Math.round(c.half / c.cell);
+    if (npc.role === 'docker') work = portPoi(c, r);
+    else if (npc.role === 'merchant') work = r % 2 ? portPoi(c, r * 3 + 1) : nodePoi(c, mid - 1 + (r % 2) * 2, mid - 1 + ((r >> 3) % 2) * 2, v3(((r >> 5) % 5) - 2, 0, ((r >> 8) % 5) - 2));
     else {
       const others = c.houses.map((h, i) => (h.kind !== 'house' ? i : -1)).filter((i) => i >= 0);
       work = housePoi(c, others[r % others.length]);
@@ -113,7 +127,7 @@ export function stepNpcs(world: WorldState, def: WorldDef, rng: Rng) {
     let goal: { poi: Poi; activity: string };
     if (hour < 5.5 + phase || hour >= 22 + phase * 1.5) goal = { poi: housePoi(c, plan.home), activity: 'home' };
     else if (hour >= 18 + phase * 2 && plan.tavern >= 0 && npc.look % 3 !== 0) goal = { poi: tavernPoi(c, plan.tavern, rng), activity: 'tavern' };
-    else if (hour >= 18 + phase * 2) goal = { poi: nodePoi(c, 3 + rng.int(0, 1), 3 + rng.int(0, 1), v3(rng.range(-4, 4), 0, rng.range(-4, 4))), activity: 'stroll' };
+    else if (hour >= 18 + phase * 2) { const m = Math.round(c.half / c.cell); goal = { poi: nodePoi(c, m - 1 + rng.int(0, 2), m - 1 + rng.int(0, 2), v3(rng.range(-4, 4), 0, rng.range(-4, 4))), activity: 'stroll' }; }
     else goal = { poi: workSpot(plan.work, rng), activity: 'work' };
 
     if (goal.activity === npc.activity && (goal.activity === 'home' || goal.activity === 'tavern')) {
@@ -146,16 +160,27 @@ function workSpot(w: Poi, rng: Rng): Poi {
 
 const CRUISE_ALT = 150;
 
+/** Premier ponton libre d'une ville (le ponton 0 de Haute-Cuivre est celui du joueur). */
+function freePier(world: WorldState, c: CityDef, self?: ShipState): number {
+  for (let i = 0; i < c.piers.length; i++) {
+    if (c.id === 'cuivre' && i === 0) continue;
+    const taken = Object.values(world.ships).some((o) => o !== self && ((o.moored?.cityId === c.id && o.moored.pier === i) || (o.ai?.state === 'flying' && o.ai.targetCity === c.id && o.ai.targetPier === i)));
+    if (!taken) return i;
+  }
+  return -1;
+}
+
 export function spawnAiShips(world: WorldState, def: WorldDef) {
-  const names = [['Le Goéland', 'vigie'], ['La Bastide', 'cendres']] as const;
+  const names = [['Le Goéland', 'vigie'], ['La Bastide', 'cendres'], ['Le Héron', 'cuivre'], ['La Mouette Grise', 'vigie'], ['Le Cormoran', 'cendres']] as const;
   names.forEach(([name, home], k) => {
     const c = def.cities.find((cc) => cc.id === home)!;
-    const pier = c.piers[1];
+    const pi = freePier(world, c);
+    const pier = c.piers[pi];
     const yaw = wrapAngle(pier.berth.yaw + Math.PI);
     const s = newShip(`ai-${k}`, name, pier.berth.pos, yaw, true);
-    s.moored = { cityId: c.id, pier: 1, yaw };
+    s.moored = { cityId: c.id, pier: pi, yaw };
     s.controls.lights = true; s.electric.lit = true;
-    s.ai = { state: 'docked', targetCity: home, targetPier: 1, waitUntil: world.hours + 1 + k * 1.5, path: [], speed: 0 };
+    s.ai = { state: 'docked', targetCity: home, targetPier: pi, waitUntil: world.hours + 0.6 + k * 1.1, path: [], speed: 0 };
     world.ships[s.id] = s;
   });
 }
@@ -168,10 +193,11 @@ export function stepAiShip(s: ShipState, world: WorldState, def: WorldDef, rng: 
     if (world.hours < ai.waitUntil) return;
     const options = def.cities.filter((c) => c.id !== s.moored?.cityId);
     const dest = rng.pick(options);
-    const taken = Object.values(world.ships).some((o) => o !== s && o.moored?.cityId === dest.id && o.moored.pier === 1);
-    if (taken) { ai.waitUntil = world.hours + 0.3; return; }
+    const pi = freePier(world, dest, s);
+    if (pi < 0) { ai.waitUntil = world.hours + 0.3; return; }
     const from = def.cities.find((c) => c.id === s.moored!.cityId)!.piers[s.moored!.pier];
-    const to = dest.piers[1];
+    const to = dest.piers[pi];
+    ai.targetPier = pi;
     const outward = vadd(s.pos, vscale(from.dir, 70));
     const approach = vadd(to.berth.pos, vscale(to.dir, 90));
     ai.path = [

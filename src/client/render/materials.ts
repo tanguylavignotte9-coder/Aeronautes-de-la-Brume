@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { planksTexture, metalTexture, brickTexture, envelopeTexture } from './textures';
+import { planksTexture, metalTexture, brickTexture, envelopeTexture, cobbleTexture } from './textures';
 
 /** Palette de matériaux partagés (créés une fois). */
 let cache: ReturnType<typeof build> | null = null;
@@ -22,6 +22,9 @@ function build() {
     rope: new THREE.LineBasicMaterial({ color: 0x3b3024 }),
     brick: new THREE.MeshStandardMaterial({ map: brick, roughness: 0.9 }),
     stone: new THREE.MeshStandardMaterial({ color: 0x6f675c, roughness: 0.95 }),
+    cobble: new THREE.MeshStandardMaterial({ map: cobbleTexture(), roughness: 0.9 }),
+    rustIron: new THREE.MeshStandardMaterial({ map: metalTexture('#4a3a2e', 9, 0.8), metalness: 0.5, roughness: 0.75 }),
+    verdigris: new THREE.MeshStandardMaterial({ map: metalTexture('#4d7a68', 11, 0.1), metalness: 0.45, roughness: 0.6 }),
     roofSlate: new THREE.MeshStandardMaterial({ color: 0x3b3f45, roughness: 0.8, metalness: 0.1 }),
     roofCopper: new THREE.MeshStandardMaterial({ color: 0x4f7a6a, roughness: 0.6, metalness: 0.4 }),
     glass: new THREE.MeshStandardMaterial({ color: 0x9fb8b0, transparent: true, opacity: 0.25, roughness: 0.1, metalness: 0.2 }),

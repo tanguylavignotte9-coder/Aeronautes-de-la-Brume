@@ -103,6 +103,81 @@ export function facadeTextures(seed: number, wall: string, lit = 0.45): { map: T
   return { map: tex(c), emissive: tex(ce) };
 }
 
+/** Façade de brique noircie : fenêtres cintrées à encadrement de pierre, volets, gouttières de suie. */
+export function brickFacadeTextures(seed: number, base: string, lit = 0.4): { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture } {
+  const [c, g] = canvas(256, 256);
+  const [ce, ge] = canvas(256, 256);
+  const rng = new Rng(seed);
+  g.fillStyle = '#2a201b'; g.fillRect(0, 0, 256, 256);
+  ge.fillStyle = '#000'; ge.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 4) {
+    const off = (y / 4) % 2 ? 4 : 0;
+    for (let x = -off; x < 256; x += 8) {
+      g.fillStyle = shade(base, rng.range(-0.12, 0.1));
+      g.fillRect(x + 1, y + 1, 7, 3);
+    }
+  }
+  // bandeaux de pierre entre étages
+  g.fillStyle = 'rgba(120,108,92,0.9)';
+  for (let y = 60; y < 256; y += 64) g.fillRect(0, y, 256, 4);
+  for (let y = 14; y < 256; y += 64) for (let x = 20; x < 256; x += 64) {
+    const w = 22, h = 34;
+    // encadrement et arc
+    g.fillStyle = '#8a7c68';
+    g.fillRect(x - 3, y + 6, w + 6, h - 3);
+    g.beginPath(); g.arc(x + w / 2, y + 9, w / 2 + 3, Math.PI, 0); g.fill();
+    g.fillStyle = '#16120f';
+    g.fillRect(x, y + 9, w, h - 9);
+    g.beginPath(); g.arc(x + w / 2, y + 9, w / 2, Math.PI, 0); g.fill();
+    // croisillons
+    g.fillStyle = '#3a2c20'; g.fillRect(x + w / 2 - 1, y, 2, h); g.fillRect(x, y + 20, w, 2);
+    g.fillStyle = 'rgba(170,150,110,0.18)'; g.fillRect(x + 2, y + 10, 6, h - 12);
+    // appui
+    g.fillStyle = '#9a8c76'; g.fillRect(x - 4, y + h, w + 8, 3);
+    const on = rng.chance(lit);
+    if (rng.chance(0.3) && !on) {
+      // volets clos
+      g.fillStyle = shade('#3b4a3a', rng.range(-0.1, 0.1)); g.fillRect(x, y + 4, w, h - 4);
+      g.fillStyle = 'rgba(0,0,0,0.4)'; for (let k = 0; k < 6; k++) g.fillRect(x, y + 8 + k * 5, w, 1);
+    }
+    if (on) {
+      const warm = rng.range(0.75, 1);
+      ge.fillStyle = `rgb(${Math.round(255 * warm)},${Math.round(165 * warm)},${Math.round(70 * warm)})`;
+      ge.fillRect(x, y + 9, w, h - 9);
+      ge.beginPath(); ge.arc(x + w / 2, y + 9, w / 2, Math.PI, 0); ge.fill();
+    }
+  }
+  // coulures de suie depuis le haut
+  for (let k = 0; k < 14; k++) {
+    const x = rng.range(0, 256), len = rng.range(30, 160);
+    const grd = g.createLinearGradient(0, 0, 0, len);
+    grd.addColorStop(0, 'rgba(10,8,6,0.45)'); grd.addColorStop(1, 'rgba(10,8,6,0)');
+    g.fillStyle = grd; g.fillRect(x, 0, rng.range(3, 10), len);
+  }
+  grime(g, rng, 256, 256, 0.25);
+  return { map: tex(c), emissive: tex(ce) };
+}
+
+/** Pavés de rue usés. */
+export function cobbleTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 256);
+  const rng = new Rng(77);
+  g.fillStyle = '#2b2824'; g.fillRect(0, 0, 256, 256);
+  for (let y = 0; y < 256; y += 16) {
+    const off = (y / 16) % 2 ? 10 : 0;
+    for (let x = -off; x < 256; x += 20) {
+      g.fillStyle = shade('#6a6258', rng.range(-0.18, 0.12));
+      g.beginPath();
+      const r = 3;
+      const w = 18, h = 14;
+      g.moveTo(x + r + 1, y + 1); g.arcTo(x + w, y + 1, x + w, y + h, r); g.arcTo(x + w, y + h, x + 1, y + h, r);
+      g.arcTo(x + 1, y + h, x + 1, y + 1, r); g.arcTo(x + 1, y + 1, x + w, y + 1, r); g.fill();
+    }
+  }
+  grime(g, rng, 256, 256, 0.35);
+  return tex(c);
+}
+
 export function smokeSprite(): THREE.CanvasTexture {
   const [c, g] = canvas(64, 64);
   const grd = g.createRadialGradient(32, 32, 2, 32, 32, 32);
