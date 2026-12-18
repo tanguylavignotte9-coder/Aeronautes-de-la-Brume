@@ -3,6 +3,7 @@ import { clamp, forwardOf, rightOf, localToWorld, vdot, wrapAngle, type Vec3, v3
 import type { ShipState, WorldState, CrateState } from './state';
 import { SHIP, SHIP_HULL_SPHERES, SHIP_CARGO_SLOTS } from './shipLayout';
 import type { WorldDef, PierDef } from './worldGen';
+import { windAt, rainAt, turbulenceAt, weatherTempOffset } from './weather';
 
 /**
  * Simulation systémique du dirigeable :
@@ -42,14 +43,14 @@ export function saturationBar(tempC: number): number {
 export const airDensity = (y: number) => 1.225 * Math.exp(-(y - FOG_TOP) / 2500);
 
 /** Température ambiante (°C) : cycle jour/nuit et gradient d'altitude. */
-export function ambientTemp(world: WorldState, y: number): number {
+export function ambientTemp(world: WorldState, pos: Vec3): number {
   const h = world.hours % 24;
-  return 13 + 5 * Math.sin(((h - 9) / 24) * Math.PI * 2) - 0.0065 * (y - FOG_TOP);
+  return 13 + 5 * Math.sin(((h - 9) / 24) * Math.PI * 2) - 0.0065 * (pos.y - FOG_TOP) + weatherTempOffset(world, pos);
 }
 
 /** Portance (kg) d'un ballon à air chaud. */
 export function balloonLift(s: ShipState, world: WorldState): number {
-  const ta = ambientTemp(world, s.pos.y) + 273.15;
+  const ta = ambientTemp(world, s.pos) + 273.15;
   const te = s.balloon.temp + 273.15;
   return Math.max(0, BALLOON.volume * airDensity(s.pos.y) * (1 - ta / te) * (1 - s.balloon.damage * 0.5));
 }
@@ -65,7 +66,7 @@ export function newShip(id: string, name: string, pos: Vec3, yaw: number, isAI: 
     fire: { coal: 6, temp: 520, lit: true },
     boiler: { water: 300, temp: 150, pressure: saturationBar(150) - 1, damage: 0, safetyOpen: false },
     engine: { rpm: 0, crank: 0 },
-    balloon: { temp: 80, fuel: 220, damage: 0, heatKW: 0 },
+    balloon: { temp: 80, fuel: 220, damage: 0, heatKW: 0, wet: 0 },
     electric: { charge: 0.75, gen: 0, lit: true },
     tanks: { coal: 320, water: 700, ballast: 900 },
     hull: 1,
@@ -76,7 +77,7 @@ export function newShip(id: string, name: string, pos: Vec3, yaw: number, isAI: 
 }
 
 export function shipMass(s: ShipState, crates: Record<string, CrateState>, extra = 0): number {
-  let m = SHIP.dryMass + s.tanks.coal + s.tanks.water + s.tanks.ballast + s.boiler.water + s.fire.coal + s.balloon.fuel + extra;
+  let m = SHIP.dryMass + s.tanks.coal + s.tanks.water + s.tanks.ballast + s.boiler.water + s.fire.coal + s.balloon.fuel + (s.balloon.wet ?? 0) + extra;
   for (const id of s.cargoSlots) if (id && crates[id]) m += crates[id].mass;
   return m;
 }
@@ -87,6 +88,10 @@ export interface ShipStepCtx {
   /** Masse des personnages à bord. */
   passengers: number;
   emit: (kind: import('./state').GameEvent['kind'], pos: Vec3) => void;
+  /** Tirage aléatoire déterministe 0..1 (RNG de la simulation). */
+  rand: () => number;
+  /** Note au carnet des joueurs à bord. */
+  note?: (s: ShipState, text: string) => void;
 }
 
 export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
@@ -160,9 +165,28 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
   const burnerKW = fired ? BALLOON.pilotKW + BALLOON.regKW * c.burnerReg + BALLOON.mainKW * main : 0;
   bl.heatKW = burnerKW;
   bl.fuel = Math.max(0, bl.fuel - (burnerKW / BALLOON.fuelKJ) * dt);
-  const ta = ambientTemp(ctx.world, s.pos.y);
+  const ta = ambientTemp(ctx.world, s.pos);
   const vent = Math.max(c.ventValve, c.ventPull ? 1 : 0);
-  const lossBalloon = (BALLOON.loss * (1 + bl.damage) + BALLOON.ventLoss * vent) * (bl.temp - ta);
+  // pluie : l'enveloppe se gorge d'eau (masse) et se refroidit (évaporation) ; elle sèche à la chaleur
+  const rain = rainAt(ctx.world, s.pos);
+  const wetMax = 250 * rain;
+  if (bl.wet < wetMax) bl.wet = Math.min(wetMax, bl.wet + 5 * rain * dt);
+  else bl.wet = Math.max(wetMax, bl.wet - (1.2 + Math.max(0, bl.temp - 40) * 0.04) * dt);
+  const wind = windAt(ctx.world, s.pos);
+  const windSpd = Math.hypot(wind.x, wind.z);
+  const lossBalloon = (BALLOON.loss * (1 + bl.damage) * (1 + windSpd * 0.02) + BALLOON.ventLoss * vent + rain * 10) * (bl.temp - ta);
+  // gouttières de l'enveloppe : la pluie remplit le réservoir d'eau
+  s.tanks.water = Math.min(SHIP.caps.water, s.tanks.water + rain * 0.9 * dt);
+  // rafales : la veilleuse peut être soufflée (moins si le brûleur est ouvert)
+  const turb = turbulenceAt(ctx.world, s.pos);
+  if (c.pilotLit && !s.moored && windSpd > 12 && turb > 0.5) {
+    const p = (windSpd - 12) * 0.0005 * (turb - 0.4) * (1 - c.burnerReg * 0.6) * (1 + rain) * dt;
+    if (ctx.rand() < p) {
+      c.pilotLit = false;
+      ctx.emit('cough', localToWorld(SHIP.burner, s.pos, s.yaw));
+      ctx.note?.(s, 'Une rafale a soufflé la veilleuse des brûleurs !');
+    }
+  }
   bl.temp += ((burnerKW - lossBalloon) / BALLOON.heatCap) * dt;
   bl.temp = Math.max(ta, bl.temp);
   if (bl.temp > BALLOON.maxSafe) bl.damage = clamp(bl.damage + (bl.temp - BALLOON.maxSafe) * 0.0015 * dt, 0, 1);
@@ -204,8 +228,8 @@ export function stepShipMotion(s: ShipState, ctx: ShipStepCtx) {
   }
 
   const fwd = forwardOf(s.yaw), right = rightOf(s.yaw);
-  const wind = ctx.world.wind;
-  const rel = { x: s.vel.x - wind.x, y: s.vel.y, z: s.vel.z - wind.z };
+  const wind = windAt(ctx.world, s.pos);
+  const rel = { x: s.vel.x - wind.x, y: s.vel.y - wind.y, z: s.vel.z - wind.z };
   const vF = vdot(rel, fwd), vR = vdot(rel, right);
   s.airspeed = Math.hypot(vF, vR);
 
@@ -215,7 +239,8 @@ export function stepShipMotion(s: ShipState, ctx: ShipStepCtx) {
   const dragR = -160 * vR * Math.abs(vR) - 120 * vR;
   const fx = fwd.x * (thrust + dragF) + right.x * dragR;
   const fz = fwd.z * (thrust + dragF) + right.z * dragR;
-  const fy = (s.lift - mass) * GRAVITY - 650 * s.vel.y * Math.abs(s.vel.y) - 300 * s.vel.y;
+  // l'air qui monte ou descend entraîne le ballon (ascendances, rabattants)
+  const fy = (s.lift - mass) * GRAVITY - 650 * rel.y * Math.abs(rel.y) - 300 * rel.y;
   const inertia = mass * 1.3; // masse ajoutée de l'air déplacé
   s.vel.x += (fx / inertia) * dt;
   s.vel.y += (fy / inertia) * dt;
@@ -223,7 +248,9 @@ export function stepShipMotion(s: ShipState, ctx: ShipStepCtx) {
 
   // gouvernail : efficace avec la vitesse, un peu avec le souffle des hélices
   const rudderEff = 0.00028 * vF * Math.abs(vF) + 0.012 * Math.abs(prop);
-  const yawAcc = -s.controls.rudder * rudderEff - s.yawRate * 0.55;
+  // effet girouette : les empennages ramènent le nez dans le vent relatif (rafales de travers)
+  const vane = 0.0016 * vR * Math.abs(vR) + 0.004 * vR;
+  const yawAcc = -s.controls.rudder * rudderEff - vane - s.yawRate * 0.55;
   s.yawRate += yawAcc * dt;
   s.yaw = wrapAngle(s.yaw + s.yawRate * dt);
 
@@ -232,7 +259,11 @@ export function stepShipMotion(s: ShipState, ctx: ShipStepCtx) {
   // assiette visuelle
   const accF = (thrust + dragF) / inertia;
   s.pitch += (clamp(-accF * 0.04 + s.vel.y * 0.006, -0.08, 0.08) - s.pitch) * dt * 1.5;
-  s.roll += (clamp(s.yawRate * vF * 0.02, -0.1, 0.1) - s.roll) * dt * 1.5;
+  const turb = turbulenceAt(ctx.world, s.pos);
+  const t = ctx.world.tick * dt;
+  const shake = turb * (0.025 + Math.hypot(wind.x, wind.z) * 0.002);
+  s.roll += (clamp(s.yawRate * vF * 0.02 - vR * 0.01, -0.1, 0.1) + shake * Math.sin(t * 1.9 + s.pos.x * 0.01) - s.roll) * dt * 1.5;
+  s.pitch += shake * 0.6 * Math.sin(t * 1.3 + 2) * dt * 1.5;
 
   collideShip(s, ctx);
 }

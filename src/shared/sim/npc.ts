@@ -1,3 +1,4 @@
+import { windAt, turbulenceAt } from './weather';
 import { DT } from '../constants';
 import { type Vec3, v3, vadd, vscale, yawFromDir, forwardOf, wrapAngle, clamp, rightOf } from '../math';
 import type { Rng } from '../rng';
@@ -237,6 +238,12 @@ export function stepAiShip(s: ShipState, world: WorldState, def: WorldDef, rng: 
   const hspeed = Math.min(ai.speed, dh / DT);
   s.vel = v3(dirX * hspeed, clamp(dy * 0.3, -2.5, 2.5), dirZ * hspeed);
   s.pos.x += s.vel.x * DT; s.pos.y += s.vel.y * DT; s.pos.z += s.vel.z * DT;
+  // le temps les bouscule aussi (sauf à l'accostage, où l'équipage compense)
+  if (!last) {
+    const wnd = windAt(world, s.pos);
+    s.pos.x += wnd.x * 0.15 * DT; s.pos.z += wnd.z * 0.15 * DT; s.pos.y += wnd.y * 0.25 * DT;
+    s.roll += turbulenceAt(world, s.pos) * 0.03 * Math.sin(world.tick * DT * 1.7 + s.pos.z) * DT;
+  }
   s.engine.rpm += ((firstLeg ? -0.4 : ai.speed / 14) - s.engine.rpm) * DT;
   s.airspeed = ai.speed;
   s.roll += (clamp(-s.yawRate * 1.5, -0.08, 0.08) - s.roll) * DT;

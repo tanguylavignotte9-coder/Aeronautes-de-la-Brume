@@ -10,6 +10,7 @@ import { SHIP, SHIP_CARGO_SLOTS, SHIP_CONTROLS, CRATE_SIZE, controlDef, type Shi
 import { newShip, stepShipSystems, stepShipMotion, findBerth, BALLOON } from './airship';
 import { stepEconomy, cityById, freeHubSlots, GAS_PRICE, WATER_PRICE } from './economy';
 import { spawnNpcs, stepNpcs, spawnAiShips, stepAiShip } from './npc';
+import { newWeather, stepWeather, type StormCell } from './weather';
 
 const SHOVEL_KG = 3;
 
@@ -43,7 +44,7 @@ export class Simulation {
     this.def = generateWorld(seed);
     this.rng = new Rng(seed ^ 0x9e3779b9);
     this.phys = new PhysicsWorld(this.def);
-    this.state = { tick: 0, hours: START_HOUR, wind: v3(2, 0, 1), ships: {}, players: {}, crates: {}, npcs: [], events: [], nextId: 1 };
+    this.state = { tick: 0, hours: START_HOUR, wind: v3(2, 0, 1), weather: newWeather(), ships: {}, players: {}, crates: {}, npcs: [], events: [], nextId: 1 };
     spawnNpcs(this.state, this.def, this.rng);
     spawnAiShips(this.state, this.def);
     for (const s of Object.values(this.state.ships)) this.phys.addShip(s.id, s.pos, s.yaw);
@@ -99,10 +100,11 @@ export class Simulation {
     const w = this.state;
     w.tick++;
     w.hours += (DT * 24) / DAY_LENGTH_S;
-    const t = w.tick * DT;
-    const windA = Math.sin(t * 0.004) * 2 + Math.sin(t * 0.0017) * 1.3;
-    const windM = 2.5 + 2 * Math.sin(t * 0.006 + 1) + Math.sin(t * 0.031) * 0.6;
-    w.wind = v3(Math.cos(windA) * windM, 0, Math.sin(windA) * windM);
+    stepWeather(w, {
+      rng: this.rng,
+      anchors: Object.values(w.ships).filter((s) => !s.isAI).map((s) => s.pos),
+      bolt: (cell, x, z) => this.lightning(cell, x, z),
+    });
     w.events = w.events.filter((e) => w.tick - e.tick < 120);
 
     // dirigeables : mémoriser la pose précédente pour transporter les passagers
@@ -119,7 +121,11 @@ export class Simulation {
       if (s.ai) { stepAiShip(s, w, this.def, this.rng); continue; }
       const passengers = Object.values(w.players).filter((p) => p.onShip === s.id).length * 80
         + Object.values(w.players).filter((p) => p.onShip === s.id && p.held.kind === 'crate').reduce((m, p) => m + (p.held.kind === 'crate' ? w.crates[p.held.crateId]?.mass ?? 0 : 0), 0);
-      const ctx = { world: w, def: this.def, passengers, emit: (k: GameEvent['kind'], pos: Vec3) => this.emit(k, pos) };
+      const ctx = {
+        world: w, def: this.def, passengers, emit: (k: GameEvent['kind'], pos: Vec3) => this.emit(k, pos),
+        rand: () => this.rng.next(),
+        note: (ship: ShipState, text: string) => { for (const p of Object.values(w.players)) if (p.onShip === ship.id) this.log(p, text); },
+      };
       stepShipSystems(s, ctx);
       stepShipMotion(s, ctx);
       if (s.boiler.damage >= 1) this.explode(s);
@@ -625,6 +631,42 @@ export class Simulation {
 
   private emit(kind: GameEvent['kind'], pos: Vec3) {
     this.state.events.push({ kind, pos: { ...pos }, tick: this.state.tick });
+  }
+
+  /** Un éclair tombe : sur un dirigeable haut placé, une tour, ou dans la brume. */
+  private lightning(cell: StormCell, x: number, z: number) {
+    const w = this.state;
+    let best: ShipState | null = null, bestScore = 0;
+    for (const s of Object.values(w.ships)) {
+      if (s.moored) continue;
+      const d = Math.hypot(s.pos.x - x, s.pos.z - z);
+      const alt = s.pos.y - FOG_TOP;
+      if (d > 110 || alt < 50) continue;
+      const score = (1 - d / 110) * clamp((alt - 50) / 160, 0, 1);
+      if (score > bestScore) { bestScore = score; best = s; }
+    }
+    if (best && this.rng.chance(cell.power * 0.18 * bestScore + 0.01)) {
+      const top = localToWorld(v3(0, SHIP.envelope.y + SHIP.envelope.radius, 0), best.pos, best.yaw);
+      this.emit('lightning', top);
+      this.emit('strike', best.pos);
+      best.balloon.damage = clamp(best.balloon.damage + 0.04 + this.rng.range(0, 0.05), 0, 1);
+      best.electric.charge *= 0.3;
+      best.hull = Math.max(0, best.hull - 0.02);
+      if (this.rng.chance(0.5)) best.controls.pilotLit = false;
+      for (const p of Object.values(w.players)) {
+        if (p.onShip !== best.id) continue;
+        this.log(p, 'Foudre sur le navire ! Enveloppe roussie, accus grillés.');
+        if (!best.controls.pilotLit) this.log(p, 'La veilleuse est éteinte : la rallumer.');
+      }
+      return;
+    }
+    // tours et ruines : la foudre cherche les points hauts
+    let ty = FOG_TOP, tx = x, tz = z;
+    for (const c of this.def.cities) for (const t of [...c.towers, c.foot]) {
+      if (Math.hypot(t.x - x, t.z - z) < 90 && t.top > ty) { ty = t.top + (t === c.foot ? 0 : 12); tx = t.x; tz = t.z; }
+    }
+    for (const r of this.def.ruins) if (r.top > ty && Math.hypot(r.x - x, r.z - z) < 60) { ty = r.top; tx = r.x; tz = r.z; }
+    this.emit('lightning', v3(tx, ty, tz));
   }
 
   private log(p: PlayerState, msg: string) {

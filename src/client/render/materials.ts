@@ -27,7 +27,7 @@ function build() {
     verdigris: new THREE.MeshStandardMaterial({ map: metalTexture('#4d7a68', 11, 0.1), metalness: 0.45, roughness: 0.6 }),
     roofSlate: new THREE.MeshStandardMaterial({ color: 0x3b3f45, roughness: 0.8, metalness: 0.1 }),
     roofCopper: new THREE.MeshStandardMaterial({ color: 0x4f7a6a, roughness: 0.6, metalness: 0.4 }),
-    glass: new THREE.MeshStandardMaterial({ color: 0x9fb8b0, transparent: true, opacity: 0.25, roughness: 0.1, metalness: 0.2 }),
+    glass: new THREE.MeshStandardMaterial({ color: 0x9fb8b0, transparent: true, opacity: 0.25, roughness: 0.1, metalness: 0.2, depthWrite: false }),
     coal: new THREE.MeshStandardMaterial({ color: 0x141312, roughness: 0.6, metalness: 0.2 }),
     water: new THREE.MeshStandardMaterial({ color: 0x3d5a63, transparent: true, opacity: 0.8, roughness: 0.1 }),
     cloth: new THREE.MeshStandardMaterial({ color: 0x6b4a3a, roughness: 1 }),

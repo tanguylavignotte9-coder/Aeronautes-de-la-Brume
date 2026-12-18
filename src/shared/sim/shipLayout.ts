@@ -204,6 +204,8 @@ export const SHIP_GAUGES = {
   ballast: { x: GX(6), y: 1.25, z: -8.33 },
   pressureRepeater: { x: GX(7), y: 1.25, z: -8.33 },
   battery: { x: GX(8), y: 1.25, z: -8.33 },
+  barometer: { x: -1.38, y: 1.25, z: -8.33 },
+  windGauge: { x: 1.38, y: 1.25, z: -8.33 },
   boilerPressure: { x: 0.55, y: 1.65, z: 4.63 },
   waterGlass: { x: -0.55, y: 1.55, z: 4.6 },
   fireTemp: { x: 0, y: 1.9, z: 4.63 },

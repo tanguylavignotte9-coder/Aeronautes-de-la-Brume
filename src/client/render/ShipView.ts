@@ -5,9 +5,11 @@ import {
   type ShipControlKind, type ShipControlDef, type BoxDef,
 } from '../../shared/sim/shipLayout';
 import { ambientTemp } from '../../shared/sim/airship';
+import { windAt } from '../../shared/sim/weather';
+import { wrapAngle as wrapA } from '../../shared/math';
 import { mats } from './materials';
 import { worldBox, mesh } from './geo';
-import { dialTexture, compassTexture, clockTexture, plaqueTexture, plaque2Texture, noticeTexture, textCanvas } from './textures';
+import { dialTexture, barometerTexture, compassTexture, clockTexture, plaqueTexture, plaque2Texture, noticeTexture, textCanvas } from './textures';
 import { merge } from './geo';
 
 const V = (p: { x: number; y: number; z: number }) => new THREE.Vector3(p.x, p.y, p.z);
@@ -41,6 +43,8 @@ export class ShipView {
   private chestLid = new THREE.Group();
   private envelope: THREE.Mesh;
   private headingCard: THREE.Object3D;
+  private pennant!: THREE.Mesh;
+  private pennantYaw = 0;
   private clockHands: { h: THREE.Object3D; m: THREE.Object3D } | null = null;
   private piston = new THREE.Group();
   private details: THREE.Object3D[] = [];
@@ -395,6 +399,22 @@ export class ShipView {
     gauge('ballast', dialTexture('Lest', 0, 900, 150, { unit: 'kg' }), (s) => s.tanks.ballast, 0, 900, FWD);
     gauge('pressureRepeater', dialTexture('Pression', 0, 16, 4, { red: 12, unit: 'bar' }), (s) => s.boiler.pressure, 0, 16, FWD);
     gauge('battery', dialTexture('Accus', 0, 100, 25, { red: 85, unit: '%' }), (s) => s.electric.charge * 100, 0, 100, FWD);
+    // météo : baromètre et anémomètre (vent vrai), sur des platines aux deux bouts du tableau
+    gauge('barometer', barometerTexture(), (_s, w) => w.weather.pressure, 970, 1040, FWD);
+    gauge('windGauge', dialTexture('Vent', 0, 30, 5, { red: 18, unit: 'm/s' }), (s, w) => { const v = windAt(w, s.pos); return Math.hypot(v.x, v.z); }, 0, 30, FWD);
+    for (const sx of [-1, 1]) {
+      const plate = mesh(new THREE.BoxGeometry(0.3, 0.42, 0.03), M.darkWood, false); plate.position.set(sx * 1.38, 1.22, -8.375); g.add(plate);
+      const rimB = mesh(new THREE.BoxGeometry(0.33, 0.45, 0.02), M.brass, false); rimB.position.set(sx * 1.38, 1.22, -8.39); g.add(rimB);
+      const pl = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.09), new THREE.MeshStandardMaterial({ map: plaque2Texture(sx < 0 ? 'BAROMÈTRE' : 'ANÉMOMÈTRE', sx < 0 ? 'Baisse = mauvais temps' : 'Vent vrai à bord'), metalness: 0.55, roughness: 0.45 }));
+      pl.position.set(sx * 1.38, 1.07, -8.355); g.add(pl);
+    }
+    // fanion de proue : indique le vent apparent
+    const mast = mesh(new THREE.CylinderGeometry(0.025, 0.035, 2.2, 6), M.blackIron, false); mast.position.set(0, 1.1, -10.05); g.add(mast);
+    const ball = mesh(new THREE.SphereGeometry(0.06, 8, 6), M.brass, false); ball.position.set(0, 2.23, -10.05); g.add(ball);
+    const pen = new THREE.Shape(); pen.moveTo(0, 0.18); pen.lineTo(0, -0.18); pen.lineTo(1.3, 0); pen.closePath();
+    const penGeo = new THREE.ShapeGeometry(pen); penGeo.rotateY(-Math.PI / 2);
+    this.pennant = new THREE.Mesh(penGeo, new THREE.MeshStandardMaterial({ color: 0x8a2018, side: THREE.DoubleSide, roughness: 0.9 }));
+    this.pennant.position.set(0, 2.05, -10.05); g.add(this.pennant);
     gauge('boilerPressure', dialTexture('Pression', 0, 16, 2, { red: 12, unit: 'bar' }), (s) => s.boiler.pressure, 0, 16, AFT, 0.2);
     gauge('fireTemp', dialTexture('Foyer', 0, 1400, 200, { unit: '°C' }), (s) => s.fire.temp, 0, 1400, AFT, 0.15);
     // cap : rose tournante
@@ -427,7 +447,7 @@ export class ShipView {
     for (const o of this.controls.values()) dyn(o);
     for (const n of this.needles) dyn(n.obj);
     this.props.forEach(dyn);
-    [this.rudder, this.piston, this.coalPile, this.waterLevel, this.furnaceDoor, this.chestLid, this.headingCard, this.envelope, burner, this.clockHands?.h, this.clockHands?.m].forEach(dyn);
+    [this.pennant, this.rudder, this.piston, this.coalPile, this.waterLevel, this.furnaceDoor, this.chestLid, this.headingCard, this.envelope, burner, this.clockHands?.h, this.clockHands?.m].forEach(dyn);
     this.details = bakeStatic(g);
     for (const o of this.controls.values()) this.details.push(o);
     for (const n of this.needles) this.details.push(n.obj);
@@ -479,6 +499,18 @@ export class ShipView {
       n.obj.rotation.z = -(n.start + n.sweep * t) - Math.PI / 2;
     }
     this.headingCard.rotation.z = -s.yaw;
+    // fanion : flotte dans le sens de l'air qui passe (vent vrai moins vitesse du navire)
+    {
+      const wv = windAt(w, s.pos);
+      const ax = wv.x - s.vel.x, az = wv.z - s.vel.z;
+      const sp = Math.hypot(ax, az);
+      const lx = ax * Math.cos(s.yaw) - az * Math.sin(s.yaw);
+      const lz = ax * Math.sin(s.yaw) + az * Math.cos(s.yaw);
+      const target = Math.atan2(lx, lz);
+      const flutter = Math.sin(performance.now() * 0.012 * (1 + sp * 0.1)) * (0.04 + sp * 0.012);
+      this.pennantYaw += wrapA(target - this.pennantYaw) * Math.min(1, dtReal * 3);
+      this.pennant.rotation.set(Math.max(0, 1.2 - sp * 0.25), this.pennantYaw + flutter, 0, 'YXZ');
+    }
     const coalK = s.tanks.coal / SHIP.caps.coal;
     this.coalPile.scale.set(1, Math.max(0.05, coalK) * 0.75, 1);
     this.coalPile.visible = coalK > 0.005;
@@ -501,7 +533,7 @@ export class ShipView {
     this.flameMain.scale.set(0.6 + main * 0.6, (0.4 + main * 1.6) * jitter, 0.6 + main * 0.6);
     this.burnerLight.intensity = lit ? (0.4 + c.burnerReg * 3 + main * 10) * jitter : 0;
     // ballon : flasque quand l'air est froid
-    const warm = Math.max(0, Math.min(1, (s.balloon.temp - ambientTemp(w, s.pos.y) - 5) / 35));
+    const warm = Math.max(0, Math.min(1, (s.balloon.temp - ambientTemp(w, s.pos) - 5) / 35));
     const k = 0.86 + 0.14 * warm;
     this.envelope.scale.set(0.95 + 0.05 * warm, k, 1);
     this.envelope.position.y = SHIP.envelope.y - (1 - k) * SHIP.envelope.radius;

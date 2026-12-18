@@ -298,6 +298,21 @@ export function dialTexture(label: string, min: number, max: number, step: numbe
   return tex(c, false);
 }
 
+/** Cadran de baromètre anéroïde : hPa et prévisions gravées. */
+export function barometerTexture(): THREE.CanvasTexture {
+  const t = dialTexture('Baromètre', 970, 1040, 10, { unit: 'hPa' });
+  const g = (t.image as HTMLCanvasElement).getContext('2d')!;
+  const start = Math.PI * 0.75, sweep = Math.PI * 1.5;
+  const words: [number, string][] = [[980, 'Tempête'], [995, 'Pluie'], [1010, 'Variable'], [1025, 'Beau'], [1037, 'Sec']];
+  g.fillStyle = '#5a1a0a'; g.font = 'italic bold 15px Georgia, serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (const [v, w] of words) {
+    const a = start + sweep * ((v - 970) / 70);
+    g.save(); g.translate(128 + Math.cos(a) * 44, 128 + Math.sin(a) * 44); g.rotate(a + Math.PI / 2); g.fillText(w, 0, 0); g.restore();
+  }
+  t.needsUpdate = true;
+  return t;
+}
+
 export function compassTexture(): THREE.CanvasTexture {
   const [c, g] = canvas(256, 256);
   g.fillStyle = '#e9dfc4'; g.beginPath(); g.arc(128, 128, 124, 0, Math.PI * 2); g.fill();

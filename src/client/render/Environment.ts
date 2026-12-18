@@ -32,11 +32,11 @@ export class Environment {
       uniforms: {
         sunDir: { value: new THREE.Vector3(0, 1, 0) },
         zenith: { value: new THREE.Color() }, horizon: { value: new THREE.Color() }, glow: { value: new THREE.Color() },
-        night: { value: 0 }, time: { value: 0 },
+        night: { value: 0 }, time: { value: 0 }, overcast: { value: 0 },
       },
       vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); vec4 p = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position = p.xyww; }`,
       fragmentShader: `
-        uniform vec3 sunDir, zenith, horizon, glow; uniform float night, time; varying vec3 vDir;
+        uniform vec3 sunDir, zenith, horizon, glow; uniform float night, time, overcast; varying vec3 vDir;
         float hash(vec3 p){ p = fract(p*0.3183099+.1); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
         void main(){
           vec3 d = normalize(vDir);
@@ -44,14 +44,14 @@ export class Environment {
           vec3 col = mix(horizon, zenith, pow(smoothstep(-0.05, 0.6, h), 0.7));
           float s = max(dot(d, sunDir), 0.0);
           col += glow * (pow(s, 6.0) * 0.6 + pow(s, 64.0) * 1.2);
-          col += vec3(1.0, 0.95, 0.85) * smoothstep(0.9993, 0.9997, s) * (1.0 - night) * 4.0;
+          col += vec3(1.0, 0.95, 0.85) * smoothstep(0.9993, 0.9997, s) * (1.0 - night) * 4.0 * max(0.0, 1.0 - overcast * 1.3);
           vec3 moonDir = -sunDir;
           float m = max(dot(d, moonDir), 0.0);
-          col += vec3(0.8, 0.85, 1.0) * smoothstep(0.9990, 0.9994, m) * night * 1.5;
+          col += vec3(0.8, 0.85, 1.0) * smoothstep(0.9990, 0.9994, m) * night * 1.5 * (1.0 - overcast);
           col += vec3(0.25, 0.3, 0.4) * pow(m, 40.0) * night * 0.4;
           vec3 sp = floor(d * 400.0);
           float st = step(0.9975, hash(sp)) * smoothstep(0.0, 0.3, h);
-          col += vec3(st) * night * (0.6 + 0.4 * sin(time * 2.0 + hash(sp) * 30.0));
+          col += vec3(st) * night * (1.0 - overcast) * (0.6 + 0.4 * sin(time * 2.0 + hash(sp) * 30.0));
           gl_FragColor = vec4(col, 1.0);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
@@ -111,7 +111,8 @@ export class Environment {
     }
   }
 
-  update(hours: number, camPos: THREE.Vector3, wind: { x: number; z: number }, t: number) {
+  /** cloud : couverture nuageuse locale 0..1, rain : pluie locale 0..1, flash : éclair 0..1. */
+  update(hours: number, camPos: THREE.Vector3, wind: { x: number; z: number }, t: number, wx: { cloud: number; rain: number; flash: number } = { cloud: 0, rain: 0, flash: 0 }) {
     const h = hours % 24;
     const ang = ((h - 6) / 24) * Math.PI * 2; // 6h : lever, 12h : zénith
     const elev = Math.sin(ang);
@@ -122,10 +123,18 @@ export class Environment {
 
     const zenith = new THREE.Color(0x0a0e1a).lerp(new THREE.Color(0x92abc0), day);
     const horizon = new THREE.Color(0x141a24).lerp(new THREE.Color(0xddd0ae), day).lerp(new THREE.Color(0xd9824a), dusk * 0.7);
-    const glow = new THREE.Color(0xffb070).multiplyScalar(0.3 + dusk * 0.9).multiplyScalar(day * 0.8 + 0.1);
+    // ciel bouché : gris plombé, soleil voilé
+    const overcast = Math.min(1, wx.cloud * 0.95);
+    const grey = new THREE.Color(0x8a8e92).lerp(new THREE.Color(0x1c1e22), Math.min(1, Math.max(0, wx.cloud - 0.35) / 0.5)).multiplyScalar(0.15 + 0.85 * day);
+    zenith.lerp(grey.clone().multiplyScalar(0.8), overcast);
+    horizon.lerp(grey, overcast * 0.9);
+    const flashC = new THREE.Color(0xc8d0ff).multiplyScalar(wx.flash * 0.9);
+    zenith.multiplyScalar(1 - overcast * 0.45); horizon.multiplyScalar(1 - overcast * 0.4);
+    zenith.add(flashC); horizon.add(flashC);
+    const glow = new THREE.Color(0xffb070).multiplyScalar(0.3 + dusk * 0.9).multiplyScalar(day * 0.8 + 0.1).multiplyScalar(1 - overcast);
     const u = this.skyMat.uniforms;
     u.sunDir.value.copy(this.sunDir); u.zenith.value.copy(zenith); u.horizon.value.copy(horizon); u.glow.value.copy(glow);
-    u.night.value = this.night; u.time.value = t;
+    u.night.value = this.night; u.time.value = t; u.overcast.value = overcast;
     this.sky.position.copy(camPos);
 
     // lumières : soleil le jour, lune la nuit
@@ -133,11 +142,11 @@ export class Environment {
     const lightDir = moon ? this.sunDir.clone().negate() : this.sunDir;
     this.sun.position.copy(camPos).addScaledVector(lightDir, 200);
     this.sun.target.position.copy(camPos);
-    this.sun.intensity = moon ? 0.3 * smoothstep(0.5, 1, this.night) : 3.2 * day;
+    this.sun.intensity = (moon ? 0.3 * smoothstep(0.5, 1, this.night) : 3.2 * day) * (1 - overcast * 0.85);
     this.sun.color.set(moon ? 0x9fb0d0 : 0xfff0dd).lerp(new THREE.Color(0xff9a55), moon ? 0 : dusk * 0.8);
-    this.hemi.intensity = 0.25 + 1.4 * day;
-    this.ambient.intensity = 0.08 + 0.45 * day;
-    this.ambient.color.set(0xfff0dd).lerp(new THREE.Color(0xffa060), dusk * 0.5);
+    this.hemi.intensity = (0.25 + 1.4 * day) * (1 - overcast * 0.35);
+    this.ambient.intensity = (0.08 + 0.45 * day) * (1 - overcast * 0.2) + wx.flash * 2.5;
+    this.ambient.color.set(0xfff0dd).lerp(new THREE.Color(0xffa060), dusk * 0.5 * (1 - overcast)).lerp(new THREE.Color(0xd0d8ff), Math.min(1, wx.flash));
     this.hemi.color.copy(zenith).lerp(new THREE.Color(0xffffff), 0.3);
     this.hemi.groundColor.set(0x3a3a2c).multiplyScalar(0.3 + 0.7 * day);
 
@@ -149,7 +158,8 @@ export class Environment {
       this.fog.density = 0.06;
     } else {
       this.fog.color.copy(fogCol);
-      this.fog.density = 0.0009 + 0.0005 * this.night + Math.max(0, 25 - (camPos.y - FOG_TOP)) * 0.00003;
+      this.fog.color.lerp(grey, overcast * 0.6);
+      this.fog.density = 0.0009 + 0.0005 * this.night + Math.max(0, 25 - (camPos.y - FOG_TOP)) * 0.00003 + overcast * 0.0005 + wx.rain * 0.0045;
     }
     for (const l of this.fogLayers) {
       l.position.x = camPos.x; l.position.z = camPos.z;
@@ -158,7 +168,7 @@ export class Environment {
         m.uniforms.time.value = t;
         m.uniforms.camPos.value.copy(camPos);
         m.uniforms.wind.value.set(wind.x, wind.z);
-        m.uniforms.light.value = 0.12 + 0.88 * day + dusk * 0.1;
+        m.uniforms.light.value = (0.12 + 0.88 * day + dusk * 0.1) * (1 - overcast * 0.45) + wx.flash * 0.5;
         m.side = under ? THREE.BackSide : THREE.FrontSide;
       } else {
         (m as unknown as THREE.MeshBasicMaterial).color.set(0x2a3022).multiplyScalar(0.15 + 0.85 * day);

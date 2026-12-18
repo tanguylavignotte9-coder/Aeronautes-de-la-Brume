@@ -26,6 +26,8 @@ export class Audio {
     this.loops.whistle = this.toneLoop([392, 466, 587]);
     this.loops.creak = this.noiseLoop('bandpass', 900, 8);
     this.loops.burner = this.noiseLoop('lowpass', 380, 0.8);
+    this.loops.rain = this.noiseLoop('highpass', 1600, 0.4);
+    this.loops.roof = this.noiseLoop('bandpass', 700, 0.7);
   }
 
   private noiseLoop(type: BiquadFilterType, freq: number, q: number) {
@@ -54,10 +56,13 @@ export class Audio {
   }
 
   /** Mise à jour des ambiances continues. Les distances sont en mètres. */
-  update(dt: number, o: { airspeed: number; altitudeWind: number; fireK: number; doorOpen: boolean; distFurnace: number; safety: boolean; distBoiler: number; whistle: boolean; rpm: number; distEngine: number; inFog: boolean; walking: boolean; running: boolean; shipMotion: number; burner: number; distBurner: number }) {
+  update(dt: number, o: { airspeed: number; altitudeWind: number; fireK: number; doorOpen: boolean; distFurnace: number; safety: boolean; distBoiler: number; whistle: boolean; rpm: number; distEngine: number; inFog: boolean; walking: boolean; running: boolean; shipMotion: number; burner: number; distBurner: number; rain: number; shelter: number; gust: number }) {
     if (!this.ctx) return;
     const att = (d: number) => 1 / (1 + d * d * 0.02);
-    this.set('wind', Math.min(0.5, 0.04 + o.altitudeWind * 0.02 + o.airspeed * 0.018));
+    this.set('wind', Math.min(0.6, 0.04 + o.altitudeWind * 0.02 + o.airspeed * 0.018 + o.gust * 0.25));
+    // pluie : ruissellement dehors, crépitement sur le toit à l'abri
+    this.set('rain', o.rain * (0.3 - o.shelter * 0.2));
+    this.set('roof', o.rain * o.shelter * 0.25);
     this.loops.wind.filter!.frequency.setTargetAtTime(300 + o.airspeed * 40, this.ctx.currentTime, 0.2);
     this.set('fire', o.fireK * (o.doorOpen ? 0.7 : 0.25) * att(o.distFurnace));
     this.set('hiss', o.safety ? 0.35 * att(o.distBoiler * 0.3) : 0);
@@ -100,6 +105,17 @@ export class Audio {
       case 'ignite': this.burst(1.0, 'lowpass', 400, 0.6 * a, 1); break;
       case 'cough': this.burst(0.25, 'bandpass', 350, 0.6, 3); break;
       case 'splash': this.burst(0.5, 'highpass', 1500, 0.3 * a, 1); break;
+      case 'lightning': {
+        // la lumière arrive tout de suite, le son à 340 m/s
+        const v = 1 / (1 + (dist / 900) ** 2);
+        setTimeout(() => {
+          if (dist < 500) this.burst(0.4, 'highpass', 1200, 0.9 * v, 0.7);
+          this.burst(3.5 + Math.random() * 2, 'lowpass', 90 + Math.random() * 80, 1.4 * v, 0.8);
+          setTimeout(() => this.burst(2.5, 'lowpass', 70, 0.9 * v, 0.8), 300 + Math.random() * 500);
+        }, (dist / 340) * 1000);
+        break;
+      }
+      case 'strike': this.burst(0.25, 'highpass', 3000, 0.8 * a, 2); this.tone(60, 0.8, 0.3 * a, 'sawtooth', 400); break;
     }
   }
 

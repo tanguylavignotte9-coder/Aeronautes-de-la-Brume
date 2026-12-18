@@ -83,6 +83,19 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   société, destination, poids, prime ; tableau des affrètements au comptoir). Portez la caisse
   à la main de la halle jusqu'à votre navire, volez jusqu'à la ville indiquée, puis déposez-la
   sur un emplacement de la **Réception** de sa halle : vous êtes payé comptant.
+- **Météo** : un baromètre suit le passage des dépressions (cycles d'environ 40 min). Quand
+  la pression baisse, le vent forcit et des averses puis des orages naissent au vent et
+  dérivent avec lui (on les voit arriver : nuages, rideaux de pluie, éclairs, tonnerre
+  retardé par la distance). Effets sur le pilotage :
+  - le vent forcit et tourne avec l'altitude : changer de niveau pour trouver un vent portant ;
+  - rafales et turbulence : le navire roule, embarde (effet girouette), monte et descend ;
+    ascendance au cœur des orages, rabattants sous les averses ;
+  - la pluie alourdit l'enveloppe (jusqu'à ~250 kg d'eau) et la refroidit : il faut chauffer
+    davantage ; en échange, les gouttières remplissent le réservoir d'eau ;
+  - une rafale peut souffler la veilleuse des brûleurs (à rallumer) ;
+  - la foudre cherche les navires haut perchés : enveloppe roussie, accus grillés.
+  À bord : baromètre et anémomètre aux deux bouts du tableau, fanion de proue (vent
+  apparent), bulletin dans le carnet de bord ; à quai, le baromètre est affiché à la réception.
 - **Monde vivant** : cycle jour/nuit (1 h de jeu = 1 min), habitants aux routines
   (travail, taverne, retour chez soi), dirigeables marchands PNJ, réverbères, cloches.
 

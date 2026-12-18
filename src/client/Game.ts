@@ -4,7 +4,10 @@ import type { PlayerInput } from '../shared/protocol';
 import type { ShipState } from '../shared/sim/state';
 import { PLAYER_EYE, FOG_TOP } from '../shared/constants';
 import { SHIP_CARGO_SLOTS, CRATE_SIZE, SHIP_CONTROLS, SHIP, controlDef } from '../shared/sim/shipLayout';
-import { localToWorld } from '../shared/math';
+import { localToWorld, worldToLocal } from '../shared/math';
+import type { WorldState } from '../shared/sim/state';
+import { windAt, rainAt, cloudAt, turbulenceAt, barometerReading } from '../shared/sim/weather';
+import { WeatherView } from './render/WeatherView';
 import { Environment } from './render/Environment';
 import { CityView } from './render/CityView';
 import { ShipView } from './render/ShipView';
@@ -49,6 +52,8 @@ export class Game {
   private bob = 0;
   private ledgerTimer = 0;
   private boardTimer = 0;
+  private weather = new WeatherView();
+  private wx = { rain: 0, shelter: 0, cloud: 0, gust: 0, wind: new THREE.Vector3() };
   private time = 0;
   private fadeEl = document.getElementById('fade')!;
   private crosshair = document.getElementById('crosshair');
@@ -68,7 +73,7 @@ export class Game {
     this.input = new Input(canvas);
     this.env = new Environment(this.scene);
     this.city = new CityView(conn.def);
-    this.scene.add(this.city.group, this.camera, this.particles.points);
+    this.scene.add(this.city.group, this.camera, this.particles.points, this.weather.group);
     // petit réservoir de lumières, déplacé sur les réverbères les plus proches
     for (let i = 0; i < 3; i++) {
       const l = new THREE.PointLight(0xffb060, 0, 18, 1.5);
@@ -303,7 +308,15 @@ export class Game {
 
     // ----- environnement -----
     const night = this.env.night;
-    this.env.update(st.hours, camPos, st.wind, this.time);
+    const wnd = windAt(st, camPos);
+    const shelter = this.shelterAt(camPos, st);
+    this.wx.rain += (rainAt(st, camPos) - this.wx.rain) * Math.min(1, dt * 0.8);
+    this.wx.cloud += (cloudAt(st, camPos.x, camPos.z) - this.wx.cloud) * Math.min(1, dt * 0.5);
+    this.wx.shelter = shelter;
+    this.wx.wind.set(wnd.x, wnd.y, wnd.z);
+    this.wx.gust = Math.max(0, Math.hypot(wnd.x, wnd.z) - 6) / 14 * (0.5 + turbulenceAt(st, camPos));
+    this.env.update(st.hours, camPos, wnd, this.time, { cloud: this.wx.cloud, rain: this.wx.rain, flash: this.weather.flash });
+    this.weather.update(dt, st, camPos, this.wx.rain, shelter, wnd, 1 - night, shelter >= 1 ? 3.2 : 0);
     this.city.update(st.hours, night);
     this.updateLampLights(night);
 
@@ -316,13 +329,14 @@ export class Game {
       if (q.distanceToSquared(this.camera.position) > 1400 * 1400) continue;
       this.particles.emit(q, new THREE.Vector3(1.2, 2.6, 0.4), { life: 10, size: 1.6, grow: 1.15, color: 0x2a2624, alpha: 0.5, spread: 0.8 });
     }
-    this.particles.update(dt, st.wind, 0.25 + 0.75 * (1 - night));
+    this.particles.update(dt, this.wx.wind, 0.25 + 0.75 * (1 - night));
 
     // ----- évènements sonores -----
     for (const e of st.events) {
       if (e.tick <= this.lastEventTick) continue;
       const d = camPos.distanceTo(new THREE.Vector3(e.pos.x, e.pos.y, e.pos.z));
       this.audio.event(e.kind, d);
+      if (e.kind === 'lightning') this.weather.bolt(e.pos, camPos);
       if (e.kind === 'explosion') {
         for (let i = 0; i < 60; i++) this.particles.emit(new THREE.Vector3(e.pos.x, e.pos.y, e.pos.z), new THREE.Vector3((Math.random() - 0.5) * 8, Math.random() * 6, (Math.random() - 0.5) * 8), { life: 4, size: 2, grow: 2, color: i % 3 ? 0x2a2622 : 0xff8a30, alpha: 0.8, spread: 2 });
       }
@@ -345,7 +359,7 @@ export class Game {
       const furnace = SHIP_CONTROLS.find((c) => c.kind === 'furnace')!.pos;
       this.audio.update(dt, {
         airspeed: me.onShip ? myShip.airspeed : 0,
-        altitudeWind: Math.max(0, (camPos.y - FOG_TOP) / 40) + Math.hypot(st.wind.x, st.wind.z) * 0.5,
+        altitudeWind: Math.max(0, (camPos.y - FOG_TOP) / 40) + Math.hypot(this.wx.wind.x, this.wx.wind.z) * 0.5,
         fireK: myShip.fire.lit ? Math.min(1, myShip.fire.temp / 1100) : 0,
         doorOpen: myShip.controls.doorOpen, distFurnace: w(furnace),
         safety: myShip.boiler.safetyOpen, distBoiler: w({ x: 0.6, y: 2.6, z: 7.2 }),
@@ -353,7 +367,8 @@ export class Game {
         rpm: myShip.engine.rpm, distEngine: w({ x: 0, y: 1, z: 9.4 }),
         burner: myShip.balloon.heatKW / 3300, distBurner: w(SHIP.burner),
         inFog: camPos.y < FOG_TOP, walking: moving, running: input.run,
-        shipMotion: Math.abs(myShip.yawRate) * 20 + Math.abs(myShip.vel.y),
+        shipMotion: Math.abs(myShip.yawRate) * 20 + Math.abs(myShip.vel.y) + Math.abs(myShip.roll) * 30,
+        rain: this.wx.rain, shelter: this.wx.shelter, gust: this.wx.gust,
       });
     }
 
@@ -420,6 +435,26 @@ export class Game {
     if (s.controls.pilotLit && main > 0.3 && Math.random() < dt * 25 * main) {
       this.particles.emit(world(v.burnerPos.clone().setY(v.burnerPos.y + 1.2)), new THREE.Vector3(0, 5, 0), { life: 0.35, size: 0.35, grow: 1.4, color: 0xffa040, alpha: 0.5, spread: 0.2 });
     }
+  }
+
+  /** 0 = à découvert, 1 = sous un toit (cabine, quartiers, halle) ; sous le ballon : abri partiel. */
+  private shelterAt(cam: THREE.Vector3, st: WorldState): number {
+    for (const s of Object.values(st.ships)) {
+      if (Math.abs(s.pos.x - cam.x) > 25 || Math.abs(s.pos.z - cam.z) > 25) continue;
+      const l = worldToLocal(cam, s.pos, s.yaw);
+      if (Math.abs(l.x) > SHIP.halfWidth + 0.5 || Math.abs(l.z) > SHIP.halfLength + 0.5 || l.y > SHIP.envelope.y) continue;
+      if (l.y < 0.2) return 1;
+      if (l.y < SHIP.roofY && l.z > -9.4 && l.z < -5.4 && Math.abs(l.x) < 2.9) return 1;
+      return 0.55;
+    }
+    for (const c of this.conn.def.cities) {
+      const P = c.port, H = c.hub;
+      const rx = Math.cos(P.yaw), rz = -Math.sin(P.yaw);
+      const dx = cam.x - P.root.x, dz = cam.z - P.root.z;
+      const a = dx * P.dir.x + dz * P.dir.z, lat = dx * rx + dz * rz;
+      if (a > 0 && a < H.depth && Math.abs(lat) < H.halfLen + 5 && cam.y > c.center.y - 1 && cam.y < c.center.y + 8) return 1;
+    }
+    return 0;
   }
 
   private updateHighlight(focus: string | null) {
@@ -489,6 +524,7 @@ export class Game {
       `Charbon ${Math.round(ship.tanks.coal)} kg · Eau ${Math.round(ship.tanks.water)} kg · Gaz ${Math.round(ship.balloon.fuel)} kg`,
       `Ballon ${Math.round(ship.balloon.temp)} °C, enveloppe ${Math.round((1 - ship.balloon.damage) * 100)} % · Accus ${Math.round(ship.electric.charge * 100)} %`,
       `Coque ${Math.round(ship.hull * 100)} % · Chaudière ${Math.round((1 - ship.boiler.damage) * 100)} %`,
+      `${barometerReading(st)}${ship.balloon.wet > 5 ? ` · enveloppe trempée ${Math.round(ship.balloon.wet)} kg` : ''}`,
       'Cargaison :',
       ...(cargo.length ? cargo.map((c) => `  ${c.cargo} → ${this.conn.def.cities.find((x) => x.id === c.to)?.name} (${c.reward} c.)`) : ['  (vide)']),
       '',
@@ -536,6 +572,8 @@ export class Game {
           `Charbon (goulottes des quais) : ${city.coalPrice.toFixed(2)} c./kg`,
           'Gaz des brûleurs : 0,12 c./kg',
           'Eau et lest : 0,004 c./kg',
+          '',
+          barometerReading(st),
         ];
       }
       const key = title + '|' + lines.join('|');
