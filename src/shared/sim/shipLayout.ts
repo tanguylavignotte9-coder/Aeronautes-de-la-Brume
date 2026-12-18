@@ -161,9 +161,9 @@ const CONSOLE_PLAQUE = { down: 0.3, out: 0.21, w: 0.28 };
 export const SHIP_CONTROLS: ShipControlDef[] = [
   { kind: 'helm', pos: { x: 0, y: 1.05, z: -7.3 }, facing: 0, radius: 0.34, label: 'BARRE', hint: 'E : prendre le poste', interaction: 'drag', axis: 'x', continuous: { key: 'rudder', min: -1, max: 1 }, model: 'helm', plaque: { down: 0.55, out: 0.11, w: 0.3 } },
   // pupitre bâbord : ballon
-  { kind: 'pilotLight', pos: onConsole(LEFT.x, LEFT.z, LEFT.yaw, -0.6), facing: LEFT.yaw, radius: 0.12, label: 'VEILLEUSE', hint: 'Flamme pilote', interaction: 'click', model: 'switch', plaque: CONSOLE_PLAQUE },
-  { kind: 'burnerReg', pos: onConsole(LEFT.x, LEFT.z, LEFT.yaw, -0.3, 1.15), facing: LEFT.yaw, radius: 0.14, label: 'BRÛLEUR RÉGUL.', hint: 'Chauffe continue', interaction: 'drag', axis: 'x', continuous: { key: 'burnerReg', min: 0, max: 1 }, model: 'wheel', plaque: CONSOLE_PLAQUE },
-  { kind: 'burnerMain', pos: onConsole(LEFT.x, LEFT.z, LEFT.yaw, 0.0), facing: LEFT.yaw, radius: 0.13, label: 'GROS BRÛLEUR', hint: 'Coup de chauffe', interaction: 'drag', axis: 'y', continuous: { key: 'burnerMain', min: 0, max: 1 }, model: 'lever', plaque: CONSOLE_PLAQUE },
+  { kind: 'pilotLight', pos: onConsole(LEFT.x, LEFT.z, LEFT.yaw, -0.6), facing: LEFT.yaw, radius: 0.12, label: 'VEILLEUSE', hint: 'Flamme pilote · gaz', interaction: 'click', model: 'switch', plaque: CONSOLE_PLAQUE },
+  { kind: 'burnerReg', pos: onConsole(LEFT.x, LEFT.z, LEFT.yaw, -0.3, 1.15), facing: LEFT.yaw, radius: 0.14, label: 'BRÛLEUR RÉGUL.', hint: 'Chauffe douce · gaz', interaction: 'drag', axis: 'x', continuous: { key: 'burnerReg', min: 0, max: 1 }, model: 'wheel', plaque: CONSOLE_PLAQUE },
+  { kind: 'burnerMain', pos: onConsole(LEFT.x, LEFT.z, LEFT.yaw, 0.0), facing: LEFT.yaw, radius: 0.13, label: 'GROS BRÛLEUR', hint: 'Chauffe forte · 3× le gaz', interaction: 'drag', axis: 'y', continuous: { key: 'burnerMain', min: 0, max: 1 }, model: 'lever', plaque: CONSOLE_PLAQUE },
   { kind: 'ventValve', pos: onConsole(LEFT.x, LEFT.z, LEFT.yaw, 0.3), facing: LEFT.yaw, radius: 0.13, label: 'SOUPAPE BALLON', hint: 'Air chaud : descendre', interaction: 'drag', axis: 'y', continuous: { key: 'ventValve', min: 0, max: 1 }, model: 'lever', plaque: CONSOLE_PLAQUE },
   { kind: 'ballastValve', pos: onConsole(LEFT.x, LEFT.z, LEFT.yaw, 0.6, 1.15), facing: LEFT.yaw, radius: 0.14, label: 'LEST', hint: 'Vidange : monter', interaction: 'drag', axis: 'x', continuous: { key: 'ballastValve', min: 0, max: 1 }, model: 'wheel', plaque: CONSOLE_PLAQUE },
   // pupitre tribord : propulsion
@@ -209,6 +209,13 @@ export const SHIP_GAUGES = {
   boilerPressure: { x: 0.55, y: 1.65, z: 4.63 },
   waterGlass: { x: -0.55, y: 1.55, z: 4.6 },
   fireTemp: { x: 0, y: 1.9, z: 4.63 },
+  /** Charge de charbon dans le foyer (kg). */
+  furnaceLoad: { x: -0.6, y: 2.02, z: 4.63 },
+  /** Niveau de la soute, sur une platine au-dessus de son rebord. */
+  bunkerLevel: { x: -1.47, y: 1.12, z: 3.2 },
+  /** Ampèremètre (charge/décharge) et répétiteur des accus, au-dessus de l'alternateur. */
+  ammeter: { x: 2.86, y: 1.62, z: 2.78 },
+  batteryEng: { x: 2.86, y: 1.62, z: 3.62 },
   clock: { x: 0.6, y: -0.85, z: -6.17 },
 };
 

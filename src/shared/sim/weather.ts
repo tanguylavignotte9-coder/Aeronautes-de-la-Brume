@@ -39,10 +39,38 @@ export interface WeatherState {
   windSpeed: number;
   cells: StormCell[];
   nextCell: number;
+  /** Tirés au début de la partie : phases et périodes des passages de dépressions. */
+  cycle: { p1: number; p2: number; ph1: number; ph2: number };
 }
 
-export function newWeather(): WeatherState {
-  return { pressure: 1019, trend: 0, cover: 0.3, windDir: 0.6, windSpeed: 4, cells: [], nextCell: 1 };
+/** Météo de départ tirée au hasard (chaque partie a sa propre succession de temps). */
+export function newWeather(rng?: Rng): WeatherState {
+  const r = (a: number, b: number) => (rng ? rng.range(a, b) : (a + b) / 2);
+  return {
+    pressure: r(1009, 1022), trend: r(-1, 1), cover: 0.3, windDir: r(0, Math.PI * 2), windSpeed: 4, cells: [], nextCell: 1,
+    cycle: { p1: r(2000, 3000), p2: r(700, 1100), ph1: r(0, Math.PI * 2), ph2: r(0, Math.PI * 2) },
+  };
+}
+
+/**
+ * Types d'événements, du plus courant au plus rare. Le poids des plus violents
+ * croît quand la pression est basse, mais reste toujours inférieur aux précédents.
+ */
+function pickEvent(rng: Rng, pressure: number, low: number): { kind: CellKind; peak: number; r: number; life: number } | null {
+  const w = [
+    1,                                                     // averse légère (bruine, giboulée)
+    0.2 + 0.5 * low,                                       // forte averse
+    pressure < 1008 ? 0.08 + 0.3 * low : 0,                // orage
+    pressure < 999 ? 0.03 + 0.12 * low : 0,                // gros orage
+  ];
+  let x = rng.next() * w.reduce((a, b) => a + b, 0), i = 0;
+  while (i < w.length - 1 && x >= w[i]) { x -= w[i]; i++; }
+  switch (i) {
+    case 0: return { kind: 'shower', peak: rng.range(0.3, 0.55), r: rng.range(320, 560), life: rng.range(300, 700) };
+    case 1: return { kind: 'shower', peak: rng.range(0.6, 0.9), r: rng.range(420, 700), life: rng.range(360, 800) };
+    case 2: return { kind: 'storm', peak: rng.range(0.7, 0.88), r: rng.range(480, 760), life: rng.range(480, 900) };
+    default: return { kind: 'storm', peak: rng.range(0.9, 1), r: rng.range(650, 950), life: rng.range(700, 1200) };
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -156,7 +184,8 @@ export function stepWeather(w: WorldState, ctx: WeatherCtx) {
   // passage de dépressions et d'anticyclones (cycles de ~40 min réelles) + aléas
   if (w.tick % 600 === 0) {
     const ts = w.tick * DT;
-    const target = 1010 + 15 * Math.sin((ts / 2400) * Math.PI * 2 + 1.57) + 7 * Math.sin((ts / 870) * Math.PI * 2);
+    const cy = W.cycle ?? { p1: 2400, p2: 870, ph1: 1.57, ph2: 0 };
+    const target = 1010 + 15 * Math.sin((ts / cy.p1) * Math.PI * 2 + cy.ph1) + 7 * Math.sin((ts / cy.p2) * Math.PI * 2 + cy.ph2);
     W.trend = W.trend * 0.7 + 0.3 * ((target - W.pressure) * 0.9 + ctx.rng.range(-1.5, 1.5));
     W.trend = clamp(W.trend, -6, 6);
   }
@@ -193,19 +222,17 @@ export function stepWeather(w: WorldState, ctx: WeatherCtx) {
   // naissance : plus fréquente par basse pression, orages seulement quand elle est basse
   if (w.tick % 300 === 0 && W.cells.length < 6) {
     const chance = 0.004 + Math.pow(low, 1.5) * 0.12 + falling * 0.03;
-    if (ctx.rng.chance(chance)) {
-      const storm = W.pressure < 1006 && ctx.rng.chance(0.25 + low * 0.5);
+    const ev = ctx.rng.chance(chance) ? pickEvent(ctx.rng, W.pressure, low) : null;
+    if (ev) {
       // au vent d'un navire (ou d'un point au hasard), pour qu'on la voie arriver
       const anchor = ctx.anchors.length ? ctx.anchors[ctx.rng.int(0, ctx.anchors.length - 1)] : v3(ctx.rng.range(-1500, 1500), 0, ctx.rng.range(-1800, 600));
-      const up = ctx.rng.range(500, 1300);
-      const side = ctx.rng.range(-600, 600);
+      const up = ctx.rng.range(900, 1800);
+      const side = ctx.rng.range(-900, 900);
       const ux = -Math.cos(W.windDir), uz = -Math.sin(W.windDir);
       W.cells.push({
-        id: W.nextCell++, kind: storm ? 'storm' : 'shower',
+        id: W.nextCell++, kind: ev.kind,
         x: anchor.x + ux * up - uz * side, z: anchor.z + uz * up + ux * side,
-        r: storm ? ctx.rng.range(220, 380) : ctx.rng.range(120, 260),
-        power: 0, peak: storm ? ctx.rng.range(0.75, 1) : ctx.rng.range(0.45, 0.9), age: 0,
-        life: storm ? ctx.rng.range(420, 900) : ctx.rng.range(240, 600),
+        r: ev.r, power: 0, peak: ev.peak, age: 0, life: ev.life,
         bolt: ctx.rng.range(3, 10),
       });
     }

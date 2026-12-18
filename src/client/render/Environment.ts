@@ -12,6 +12,10 @@ export class Environment {
   private skyMat: THREE.ShaderMaterial;
   private fogLayers: THREE.Mesh[] = [];
   private fogMat: THREE.ShaderMaterial;
+  /** Dérive accumulée de la brume : elle avance avec le vent sans à-coups (vent lissé, intégré). */
+  private fogDrift = new THREE.Vector2();
+  private fogWind = new THREE.Vector2();
+  private lastT = -1;
   readonly fog = new THREE.FogExp2(0x9a9080, 0.0011);
   /** 0 = plein jour, 1 = nuit noire. */
   night = 0;
@@ -32,16 +36,18 @@ export class Environment {
       uniforms: {
         sunDir: { value: new THREE.Vector3(0, 1, 0) },
         zenith: { value: new THREE.Color() }, horizon: { value: new THREE.Color() }, glow: { value: new THREE.Color() },
-        night: { value: 0 }, time: { value: 0 }, overcast: { value: 0 },
+        night: { value: 0 }, time: { value: 0 }, overcast: { value: 0 }, haze: { value: new THREE.Color() },
       },
       vertexShader: `varying vec3 vDir; void main(){ vDir = normalize(position); vec4 p = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position = p.xyww; }`,
       fragmentShader: `
-        uniform vec3 sunDir, zenith, horizon, glow; uniform float night, time, overcast; varying vec3 vDir;
+        uniform vec3 sunDir, zenith, horizon, glow, haze; uniform float night, time, overcast; varying vec3 vDir;
         float hash(vec3 p){ p = fract(p*0.3183099+.1); p*=17.0; return fract(p.x*p.y*p.z*(p.x+p.y+p.z)); }
         void main(){
           vec3 d = normalize(vDir);
           float h = clamp(d.y, -1.0, 1.0);
           vec3 col = mix(horizon, zenith, pow(smoothstep(-0.05, 0.6, h), 0.7));
+          // au ras de l'horizon, le ciel prend la teinte de la brume lointaine : pas de ligne de raccord
+          col = mix(haze, col, smoothstep(-0.01, 0.16, h));
           float s = max(dot(d, sunDir), 0.0);
           col += glow * (pow(s, 6.0) * 0.6 + pow(s, 64.0) * 1.2);
           col += vec3(1.0, 0.95, 0.85) * smoothstep(0.9993, 0.9997, s) * (1.0 - night) * 4.0 * max(0.0, 1.0 - overcast * 1.3);
@@ -65,19 +71,24 @@ export class Environment {
     const noise = fogNoiseTexture();
     this.fogMat = new THREE.ShaderMaterial({
       transparent: true, depthWrite: false, fog: false,
-      uniforms: { noise: { value: noise }, time: { value: 0 }, color: { value: new THREE.Color(0xc4c2a2) }, shade: { value: new THREE.Color(0x6d7258) }, camPos: { value: new THREE.Vector3() }, layer: { value: 0 }, wind: { value: new THREE.Vector2() }, light: { value: 1 } },
+      uniforms: { noise: { value: noise }, time: { value: 0 }, color: { value: new THREE.Color(0xc4c2a2) }, shade: { value: new THREE.Color(0x6d7258) }, camPos: { value: new THREE.Vector3() }, layer: { value: 0 }, drift: { value: new THREE.Vector2() }, light: { value: 1 }, hazeCol: { value: new THREE.Color() }, hazeDensity: { value: 0.001 } },
       vertexShader: `varying vec3 vW; void main(){ vec4 w = modelMatrix * vec4(position,1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`,
       fragmentShader: `
-        uniform sampler2D noise; uniform float time, layer, light; uniform vec3 color, shade, camPos; uniform vec2 wind; varying vec3 vW;
+        uniform sampler2D noise; uniform float time, layer, light, hazeDensity; uniform vec3 color, shade, camPos, hazeCol; uniform vec2 drift; varying vec3 vW;
         void main(){
-          vec2 uv = vW.xz / 900.0 + wind * time * 0.0006 + layer * 0.37;
-          float n = texture2D(noise, uv).r * 0.6 + texture2D(noise, uv * 3.7 + time * 0.002).r * 0.4;
+          vec2 uv = vW.xz / 900.0 + drift * (1.0 + layer * 0.15) + layer * 0.37;
+          float n = texture2D(noise, uv).r * 0.6 + texture2D(noise, uv * 3.7 + drift * 2.2 + vec2(time * 0.0007, time * 0.0004)).r * 0.4;
           float a = smoothstep(0.25 + layer * 0.08, 0.75, n);
           float dist = length(vW.xz - camPos.xz);
           a *= 0.55 + 0.45 * smoothstep(3000.0, 200.0, dist);
           vec3 c = mix(shade, color, n) * light;
-          float edge = smoothstep(4800.0, 3000.0, dist);
-          gl_FragColor = vec4(c, clamp(a * 0.85 + 0.15, 0.0, 1.0) * edge);
+          // même voile atmosphérique que le reste du décor : ruines et mer de brume se fondent ensemble
+          float fd = hazeDensity * length(vW - camPos);
+          float f = 1.0 - exp(-fd * fd);
+          c = mix(c, hazeCol, f);
+          float alpha = mix(clamp(a * 0.85 + 0.15, 0.0, 1.0), 1.0, f);
+          float edge = smoothstep(4950.0, 4600.0, dist);
+          gl_FragColor = vec4(c, alpha * edge);
           #include <tonemapping_fragment>
           #include <colorspace_fragment>
         }`,
@@ -94,7 +105,7 @@ export class Environment {
       scene.add(plane);
     }
     // fond opaque sous la brume
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(12000, 12000), new THREE.MeshBasicMaterial({ color: 0x2a3022, fog: false }));
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(12000, 12000), new THREE.MeshBasicMaterial({ color: 0x2a3022, fog: true }));
     floor.rotation.x = -Math.PI / 2; floor.position.y = FOG_TOP - 14;
     this.fogLayers.push(floor);
     scene.add(floor);
@@ -152,7 +163,10 @@ export class Environment {
 
     // brouillard atmosphérique (plus dense dans la brume)
     const under = camPos.y < FOG_TOP;
-    const fogCol = horizon.clone().lerp(new THREE.Color(0x8a8a70), 0.04 + 0.21 * day).multiplyScalar(0.62 + 0.38 * day);
+    // voile lointain : teinte du ciel à l'horizon mêlée à celle de la mer de brume, un peu assourdie
+    const mistLight = (0.12 + 0.88 * day + dusk * 0.1) * (1 - overcast * 0.45);
+    const mistTone = new THREE.Color(0xa3a488).multiplyScalar(mistLight);
+    const fogCol = horizon.clone().lerp(mistTone, 0.45).multiplyScalar(0.8 + 0.12 * day);
     if (under) {
       this.fog.color.set(0x4a5638).multiplyScalar(0.3 + 0.7 * day);
       this.fog.density = 0.06;
@@ -161,13 +175,24 @@ export class Environment {
       this.fog.color.lerp(grey, overcast * 0.6);
       this.fog.density = 0.0009 + 0.0005 * this.night + Math.max(0, 25 - (camPos.y - FOG_TOP)) * 0.00003 + overcast * 0.0005 + wx.rain * 0.0045;
     }
+    u.haze.value.copy(this.fog.color);
+    {
+      const dt = this.lastT < 0 ? 0 : Math.min(0.25, Math.max(0, t - this.lastT));
+      this.lastT = t;
+      // vent de surface lissé sur ~20 s : les rafales locales ne secouent pas toute la mer de brume
+      const k = 1 - Math.exp(-dt / 20);
+      this.fogWind.x += (wind.x - this.fogWind.x) * k; this.fogWind.y += (wind.z - this.fogWind.y) * k;
+      this.fogDrift.x += this.fogWind.x * dt * 0.0006; this.fogDrift.y += this.fogWind.y * dt * 0.0006;
+    }
     for (const l of this.fogLayers) {
       l.position.x = camPos.x; l.position.z = camPos.z;
       const m = l.material as THREE.ShaderMaterial;
       if (m.uniforms) {
         m.uniforms.time.value = t;
         m.uniforms.camPos.value.copy(camPos);
-        m.uniforms.wind.value.set(wind.x, wind.z);
+        m.uniforms.drift.value.copy(this.fogDrift);
+        m.uniforms.hazeCol.value.copy(this.fog.color);
+        m.uniforms.hazeDensity.value = under ? 0 : this.fog.density;
         m.uniforms.light.value = (0.12 + 0.88 * day + dusk * 0.1) * (1 - overcast * 0.45) + wx.flash * 0.5;
         m.side = under ? THREE.BackSide : THREE.FrontSide;
       } else {

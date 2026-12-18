@@ -26,23 +26,35 @@ function cloudTexture(): THREE.CanvasTexture {
   return t;
 }
 
-/** Dégradé vertical d'un rideau de pluie (opaque en haut, s'efface en bas). */
+/** Disque radial aux bords très fondus (dessous du plafond nuageux). */
+function deckTexture(): THREE.CanvasTexture {
+  const c = document.createElement('canvas'); c.width = c.height = 128;
+  const g = c.getContext('2d')!;
+  const gr = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gr.addColorStop(0, 'rgba(255,255,255,0.95)'); gr.addColorStop(0.45, 'rgba(255,255,255,0.75)'); gr.addColorStop(0.8, 'rgba(255,255,255,0.25)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr; g.fillRect(0, 0, 128, 128);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+/** Stries de pluie (canal alpha), répétables dans les deux sens. */
 function shaftTexture(): THREE.CanvasTexture {
   const c = document.createElement('canvas'); c.width = 64; c.height = 128;
   const g = c.getContext('2d')!;
   const rng = new Rng(77);
   for (let x = 0; x < 64; x++) {
-    const a = rng.range(0.25, 1);
-    const gr = g.createLinearGradient(0, 0, 0, 128);
-    gr.addColorStop(0, `rgba(255,255,255,${0.9 * a})`); gr.addColorStop(0.7, `rgba(255,255,255,${0.5 * a})`); gr.addColorStop(1, 'rgba(255,255,255,0)');
-    g.fillStyle = gr; g.fillRect(x, 0, 1, 128);
+    const a = rng.range(0.3, 1);
+    g.fillStyle = `rgba(255,255,255,${a})`; g.fillRect(x, 0, 1, 128);
+    // quelques trous verticaux pour que les stries « défilent »
+    for (let k = 0; k < 3; k++) { const y = rng.range(0, 128), hh = rng.range(10, 40); g.clearRect(x, y, 1, hh); if (y + hh > 128) g.clearRect(x, 0, 1, y + hh - 128); }
   }
   const t = new THREE.CanvasTexture(c);
-  t.wrapS = THREE.RepeatWrapping;
+  t.wrapS = THREE.RepeatWrapping; t.wrapT = THREE.RepeatWrapping;
   return t;
 }
 
-interface CellView { group: THREE.Group; mat: THREE.SpriteMaterial; shaft: THREE.Mesh; shaftMat: THREE.MeshBasicMaterial; kind: StormCell['kind'] }
+interface CellView { group: THREE.Group; mat: THREE.SpriteMaterial; deck: THREE.Mesh; deckMat: THREE.MeshBasicMaterial; shaft: THREE.Group; shaftMat: THREE.ShaderMaterial; kind: StormCell['kind'] }
 interface Bolt { mesh: THREE.Mesh; t: number; frames: number }
 
 /** Pluie autour de la caméra, nuages des cellules, rideaux de pluie et éclairs. */
@@ -55,6 +67,7 @@ export class WeatherView {
   private cells = new Map<number, CellView>();
   private cloudTex = cloudTexture();
   private shaftTex = shaftTexture();
+  private deckTex = deckTexture();
   private bolts: Bolt[] = [];
   private boltMat = new THREE.MeshBasicMaterial({ color: 0xeef2ff, fog: false, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false });
   /** Éclair en cours (0..1) : illumine la scène. */
@@ -118,12 +131,15 @@ export class WeatherView {
       const lum = (dark + (1 - dark) * (1 - c.power) * 0.4) * (0.18 + 0.82 * day) + this.flash * 0.7;
       v.mat.color.setScalar(lum);
       v.mat.opacity = Math.min(1, c.power * 1.6) * fade;
-      v.shaftMat.opacity = c.power * (c.kind === 'storm' ? 0.42 : 0.28) * fade;
-      v.shaftMat.color.setScalar(0.35 + 0.45 * day);
-      v.shaft.visible = c.power > 0.15;
+      v.deckMat.opacity = Math.min(1, c.power * 1.3) * fade * 0.8;
+      v.deckMat.color.setScalar(lum * 0.85);
+      v.shaftMat.uniforms.opacity.value = c.power * (c.kind === 'storm' ? 0.75 : 0.5) * fade;
+      v.shaftMat.uniforms.color.value.setScalar(0.35 + 0.45 * day + this.flash * 0.4);
+      v.shaftMat.uniforms.time.value += dt;
+      v.shaft.visible = c.power > 0.12;
       v.group.scale.setScalar(1);
     }
-    for (const [id, v] of this.cells) if (!alive.has(id)) { v.group.removeFromParent(); v.mat.dispose(); v.shaftMat.dispose(); this.cells.delete(id); }
+    for (const [id, v] of this.cells) if (!alive.has(id)) { v.group.removeFromParent(); v.mat.dispose(); v.shaftMat.dispose(); v.deckMat.dispose(); this.cells.delete(id); }
 
     // ----- éclairs -----
     this.flash = Math.max(0, this.flash - Math.min(dt, 0.05) * 4);
@@ -137,35 +153,64 @@ export class WeatherView {
 
   private makeCell(c: StormCell): CellView {
     const group = new THREE.Group();
+    const storm = c.kind === 'storm';
+    // couche nuageuse étalée : beaucoup de nuages plats et translucides qui se fondent en un plafond continu
     const mat = new THREE.SpriteMaterial({ map: this.cloudTex, transparent: true, depthWrite: false, opacity: 0, fog: false });
     const rng = new Rng(c.id * 9973);
-    const count = c.kind === 'storm' ? 40 : 18;
+    const count = storm ? 70 : 46;
     for (let i = 0; i < count; i++) {
       const s = new THREE.Sprite(mat);
-      const a = rng.range(0, Math.PI * 2), r = Math.sqrt(rng.next()) * c.r * 0.85;
-      // orages : tour de cumulonimbus et enclume ; averses : cumulus bas
-      const tower = c.kind === 'storm' && r < c.r * 0.4;
-      const y = CLOUD_BASE + (tower ? rng.range(40, 320) : rng.range(0, c.kind === 'storm' ? 80 : 60));
+      const a = rng.range(0, Math.PI * 2), r = Math.sqrt(rng.next()) * c.r * 1.3;
+      // orages : quelques tours bourgeonnantes au cœur ; ailleurs, une nappe plate
+      const tower = storm && r < c.r * 0.3 && rng.chance(0.5);
+      const y = CLOUD_BASE + (tower ? rng.range(60, 300) : rng.range(-10, storm ? 70 : 45));
       s.position.set(Math.cos(a) * r, y, Math.sin(a) * r);
-      const sz = rng.range(0.45, 0.8) * c.r * (tower ? 0.8 : 1);
-      s.scale.set(sz * 1.6, sz, 1);
+      const edge = 1 - 0.45 * (r / (c.r * 1.3));
+      const sz = rng.range(0.4, 0.6) * c.r * edge * (tower ? 0.7 : 1);
+      s.scale.set(sz * 2.2, sz * (tower ? 1 : 0.6), 1);
       group.add(s);
     }
-    if (c.kind === 'storm') {
-      for (let i = 0; i < 8; i++) {
+    if (storm) {
+      for (let i = 0; i < 10; i++) {
         const s = new THREE.Sprite(mat);
-        const a = rng.range(0, Math.PI * 2), r = rng.range(0, c.r * 0.9);
-        s.position.set(Math.cos(a) * r, CLOUD_BASE + 380 + rng.range(-20, 20), Math.sin(a) * r);
-        s.scale.set(c.r * 1.4, c.r * 0.35, 1);
+        const a = rng.range(0, Math.PI * 2), r = rng.range(0, c.r * 0.8);
+        s.position.set(Math.cos(a) * r, CLOUD_BASE + 360 + rng.range(-20, 20), Math.sin(a) * r);
+        s.scale.set(c.r * 1.3, c.r * 0.28, 1);
         group.add(s);
       }
     }
+    // dessous du plafond : un disque sombre aux bords fondus (vu d'en dessous, ciel bouché homogène)
+    const deckMat = new THREE.MeshBasicMaterial({ map: this.deckTex, transparent: true, depthWrite: false, side: THREE.DoubleSide, opacity: 0, fog: false });
+    const deck = new THREE.Mesh(new THREE.CircleGeometry(c.r * 1.6, 40).rotateX(Math.PI / 2), deckMat);
+    deck.position.y = CLOUD_BASE - 12;
+    group.add(deck);
+    // rideau de pluie : deux cylindres emboîtés, bords fondus selon l'angle de vue
     const h = CLOUD_BASE - FOG_TOP;
-    const shaftMat = new THREE.MeshBasicMaterial({ map: this.shaftTex, transparent: true, depthWrite: false, side: THREE.DoubleSide, opacity: 0, fog: false });
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(c.r * 0.55, c.r * 0.7, h, 28, 1, true), shaftMat);
+    const shaftMat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false,
+      uniforms: { map: { value: this.shaftTex }, color: { value: new THREE.Color(0.6, 0.6, 0.6) }, opacity: { value: 0 }, time: { value: 0 } },
+      vertexShader: `varying vec2 vUv; varying float vFacing;
+        void main(){ vUv = uv; vec4 mv = modelViewMatrix * vec4(position,1.0);
+          vec3 n = normalize(normalMatrix * normal); vFacing = abs(dot(n, normalize(-mv.xyz)));
+          gl_Position = projectionMatrix * mv; }`,
+      fragmentShader: `uniform sampler2D map; uniform vec3 color; uniform float opacity, time; varying vec2 vUv; varying float vFacing;
+        void main(){
+          float streak = texture2D(map, vec2(vUv.x * 6.0, vUv.y * 0.5 + time * 0.25)).a;
+          float vert = smoothstep(0.0, 0.45, vUv.y) * (0.75 + 0.25 * vUv.y);
+          float a = opacity * pow(vFacing, 1.6) * vert * (0.55 + 0.45 * streak);
+          gl_FragColor = vec4(color, a);
+          #include <tonemapping_fragment>
+          #include <colorspace_fragment>
+        }`,
+    });
+    const shaft = new THREE.Group();
+    for (const [r0, r1] of [[0.55, 0.85], [0.95, 1.2]] as const) {
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(c.r * r0, c.r * r1, h, 36, 1, true), shaftMat);
+      shaft.add(m);
+    }
     shaft.position.y = FOG_TOP + h / 2;
     group.add(shaft);
-    return { group, mat, shaft, shaftMat, kind: c.kind };
+    return { group, mat, deck, deckMat, shaft, shaftMat, kind: c.kind };
   }
 
   /** Éclair jusqu'au point d'impact ; renvoie la distance à la caméra. */

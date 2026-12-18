@@ -45,6 +45,10 @@ export class ShipView {
   private headingCard: THREE.Object3D;
   private pennant!: THREE.Mesh;
   private pennantYaw = 0;
+  private pennantWind = { x: 0, z: 1 };
+  private pennantPhase = 0;
+  private coalBed!: THREE.Mesh;
+  private coalBedMat!: THREE.MeshStandardMaterial;
   private clockHands: { h: THREE.Object3D; m: THREE.Object3D } | null = null;
   private piston = new THREE.Group();
   private details: THREE.Object3D[] = [];
@@ -302,6 +306,11 @@ export class ShipView {
     const door = mesh(new THREE.BoxGeometry(0.66, 0.5, 0.05), M.blackIron); door.position.set(-0.33, 0, 0);
     const handle = mesh(new THREE.BoxGeometry(0.06, 0.2, 0.06), M.brass); handle.position.set(-0.58, 0, -0.05);
     this.furnaceDoor.add(door, handle); this.furnaceDoor.position.set(0.33, furnaceDef.pos.y, front - 0.03); g.add(this.furnaceDoor);
+    // lit de charbon : visible porte ouverte, sa hauteur suit la charge du foyer
+    this.coalBedMat = new THREE.MeshStandardMaterial({ color: 0x141210, roughness: 1, emissive: 0x000000 });
+    this.coalBed = new THREE.Mesh(new THREE.BoxGeometry(0.56, 0.2, 0.02), this.coalBedMat);
+    this.coalBed.geometry.translate(0, 0.1, 0);
+    this.coalBed.position.set(0, furnaceDef.pos.y - 0.22, front - 0.012); g.add(this.coalBed);
     this.controls.set('furnace', this.furnaceDoor);
     this.fireLight.position.set(0, 0.8, front - 0.6); if (isPlayer) g.add(this.fireLight);
     // cheminée : monte derrière la chaudière puis part vers la poupe, loin du ballon
@@ -410,7 +419,7 @@ export class ShipView {
     gauge('variometer', dialTexture('Variomètre', -5, 5, 2.5, { unit: 'm/s' }), (s) => s.vel.y, -5, 5, FWD);
     gauge('airspeed', dialTexture('Vitesse', 0, 25, 5, { unit: 'm/s' }), (s) => s.airspeed, 0, 25, FWD);
     gauge('envelopeTemp', dialTexture('Ballon', 0, 140, 20, { red: 120, unit: '°C' }), (s) => s.balloon.temp, 0, 140, FWD);
-    gauge('fuel', dialTexture('Gaz brûleurs', 0, 300, 50, { unit: 'kg' }), (s) => s.balloon.fuel, 0, 300, FWD);
+    gauge('fuel', dialTexture('Gaz brûleurs', 0, 300, 50, { unit: 'kg · les 3 brûleurs' }), (s) => s.balloon.fuel, 0, 300, FWD);
     gauge('ballast', dialTexture('Lest', 0, 900, 150, { unit: 'kg' }), (s) => s.tanks.ballast, 0, 900, FWD);
     gauge('pressureRepeater', dialTexture('Pression', 0, 16, 4, { red: 12, unit: 'bar' }), (s) => s.boiler.pressure, 0, 16, FWD);
     gauge('battery', dialTexture('Accus', 0, 100, 25, { red: 85, unit: '%' }), (s) => s.electric.charge * 100, 0, 100, FWD);
@@ -432,6 +441,28 @@ export class ShipView {
     this.pennant.position.set(0, 2.05, -10.05); g.add(this.pennant);
     gauge('boilerPressure', dialTexture('Pression', 0, 16, 2, { red: 12, unit: 'bar' }), (s) => s.boiler.pressure, 0, 16, AFT, 0.2);
     gauge('fireTemp', dialTexture('Foyer', 0, 1400, 200, { unit: '°C' }), (s) => s.fire.temp, 0, 1400, AFT, 0.15);
+    // charge du foyer, niveau de la soute, électricité : chaque réserve a son cadran
+    gauge('furnaceLoad', dialTexture('Charge foyer', 0, 30, 5, { red: 24, unit: 'kg' }), (s) => s.fire.coal, 0, 30, AFT, 0.12);
+    const smallPlate = (text: string, hint: string, x: number, y: number, z: number, facing: number, w = 0.3) => {
+      const pl = new THREE.Mesh(new THREE.PlaneGeometry(w, w * 0.33), new THREE.MeshStandardMaterial({ map: plaque2Texture(text, hint), metalness: 0.55, roughness: 0.45 }));
+      pl.position.set(x, y, z); pl.rotation.y = facing; g.add(pl);
+    };
+    smallPlate('CHARGE', 'Charbon dans le foyer', -0.6, 1.82, 4.6, AFT, 0.26);
+    const SIDE_L = Math.PI / 2, SIDE_R = -Math.PI / 2;
+    {
+      const bp = mesh(new THREE.BoxGeometry(0.04, 0.5, 0.34), M.darkWood, false); bp.position.set(-1.5, 1.05, 3.2); g.add(bp);
+      const post = mesh(new THREE.BoxGeometry(0.04, 0.3, 0.06), M.darkWood, false); post.position.set(-1.5, 0.82, 3.2); g.add(post);
+    }
+    gauge('bunkerLevel', dialTexture('Soute', 0, SHIP.caps.coal, 75, { unit: 'kg' }), (s) => s.tanks.coal, 0, SHIP.caps.coal, SIDE_L, 0.12);
+    {
+      // tableau électrique contre le bordé, derrière l'alternateur (la vanne reste dégagée)
+      const board = mesh(new THREE.BoxGeometry(0.04, 0.62, 1.3), M.darkWood, false); board.position.set(2.9, 1.55, 3.2); g.add(board);
+      const rimE = mesh(new THREE.BoxGeometry(0.02, 0.65, 1.33), M.brass, false); rimE.position.set(2.92, 1.55, 3.2); g.add(rimE);
+    }
+    gauge('ammeter', dialTexture('Ampèremètre', -6, 12, 3, { unit: '+ charge · − décharge' }), (s) => ((s.electric.gen ?? 0) - (s.electric.drain ?? 0)) * 1000, -6, 12, SIDE_R, 0.12);
+    gauge('batteryEng', dialTexture('Accus', 0, 100, 25, { unit: '%' }), (s) => s.electric.charge * 100, 0, 100, SIDE_R, 0.12);
+    smallPlate('PRODUCTION', '+ = les accus se chargent', 2.875, 1.4, 2.78, SIDE_R, 0.26);
+    smallPlate('ACCUS', 'Réserve électrique', 2.875, 1.4, 3.62, SIDE_R, 0.26);
     // cap : rose tournante
     const hd = new THREE.Group();
     const hdRim = mesh(new THREE.CylinderGeometry(0.112, 0.112, 0.05, 24), M.brass, false); hdRim.rotation.x = Math.PI / 2; hd.add(hdRim);
@@ -462,11 +493,11 @@ export class ShipView {
     for (const o of this.controls.values()) dyn(o);
     for (const n of this.needles) dyn(n.obj);
     this.props.forEach(dyn);
-    [this.pennant, this.rudder, this.piston, this.coalPile, this.waterLevel, this.furnaceDoor, this.chestLid, this.headingCard, this.envelope, burner, this.clockHands?.h, this.clockHands?.m].forEach(dyn);
+    [this.pennant, this.rudder, this.piston, this.coalPile, this.coalBed, this.waterLevel, this.furnaceDoor, this.chestLid, this.headingCard, this.envelope, burner, this.clockHands?.h, this.clockHands?.m].forEach(dyn);
     this.details = bakeStatic(g);
     for (const o of this.controls.values()) this.details.push(o);
     for (const n of this.needles) this.details.push(n.obj);
-    this.details.push(this.piston, this.coalPile, this.waterLevel, this.headingCard);
+    this.details.push(this.piston, this.coalPile, this.coalBed, this.waterLevel, this.headingCard);
     if (this.clockHands) this.details.push(this.clockHands.h, this.clockHands.m);
   }
 
@@ -521,19 +552,31 @@ export class ShipView {
       const sp = Math.hypot(ax, az);
       const lx = ax * Math.cos(s.yaw) - az * Math.sin(s.yaw);
       const lz = ax * Math.sin(s.yaw) + az * Math.cos(s.yaw);
-      const target = Math.atan2(lx, lz);
-      const flutter = Math.sin(performance.now() * 0.012 * (1 + sp * 0.1)) * (0.04 + sp * 0.012);
-      this.pennantYaw += wrapA(target - this.pennantYaw) * Math.min(1, dtReal * 3);
-      this.pennant.rotation.set(Math.max(0, 1.2 - sp * 0.25), this.pennantYaw + flutter, 0, 'YXZ');
+      // vent apparent filtré (~1,5 s) : pas d'à-coups dus aux rafales ni aux pas de simulation
+      const kW = 1 - Math.exp(-dtReal / 1.5);
+      this.pennantWind.x += (lx - this.pennantWind.x) * kW;
+      this.pennantWind.z += (lz - this.pennantWind.z) * kW;
+      const spF = Math.hypot(this.pennantWind.x, this.pennantWind.z);
+      const target = spF > 0.3 ? Math.atan2(this.pennantWind.x, this.pennantWind.z) : this.pennantYaw;
+      // la phase s'accumule : changer de fréquence ne fait plus sauter le fanion
+      this.pennantPhase += dtReal * 12 * (1 + spF * 0.1);
+      const flutter = Math.sin(this.pennantPhase) * (0.03 + Math.min(spF, 15) * 0.006);
+      const dYaw = wrapA(target - this.pennantYaw) * (1 - Math.exp(-dtReal * 1.8));
+      this.pennantYaw += Math.max(-dtReal * 1.5, Math.min(dtReal * 1.5, dYaw));
+      this.pennant.rotation.set(Math.max(0, 1.2 - spF * 0.25), this.pennantYaw + flutter, 0, 'YXZ');
     }
     const coalK = s.tanks.coal / SHIP.caps.coal;
     this.coalPile.scale.set(1, Math.max(0.05, coalK) * 0.75, 1);
     this.coalPile.visible = coalK > 0.005;
+    const bedK = Math.min(1, s.fire.coal / 25);
+    this.coalBed.visible = s.fire.coal > 0.05;
+    this.coalBed.scale.y = Math.max(0.08, bedK);
     const wk = Math.max(0.02, Math.min(1, s.boiler.water / SHIP.caps.boilerWater));
     this.waterLevel.scale.y = wk;
     this.waterLevel.position.y = SHIP_GAUGES.waterGlass.y - 0.25 + 0.25 * wk;
     const fireK = s.fire.lit ? Math.min(1, s.fire.temp / 1200) : Math.min(0.2, s.fire.temp / 2000);
     this.fireGlow.color.setRGB(fireK * 1.0, fireK * 0.45, fireK * 0.12);
+    this.coalBedMat.emissive.setRGB(fireK * 0.9, fireK * 0.3, fireK * 0.05);
     this.fireLight.intensity = fireK * (c.doorOpen ? 6 : 1.5) * (0.9 + Math.random() * 0.2);
     this.furnaceDoor.rotation.y = c.doorOpen ? -1.9 : 0;
     this.chestLid.rotation.z = c.chestOpen ? 1.25 : 0;
@@ -749,6 +792,16 @@ function helmWheel(): THREE.Object3D {
     spin.add(sp);
   }
   spin.add(mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.12, 10).rotateX(Math.PI / 2), M.brass, false));
+  // rayon-roi : poignée rouge et bague en laiton, en haut quand le gouvernail est droit
+  const kingMat = new THREE.MeshStandardMaterial({ color: 0xb02418, roughness: 0.5 });
+  const king = mesh(new THREE.CylinderGeometry(0.026, 0.026, 0.1, 8), kingMat, false); king.position.y = 0.37; spin.add(king);
+  const band = mesh(new THREE.TorusGeometry(0.034, 0.01, 6, 12).rotateX(Math.PI / 2), M.brass, false); band.position.y = 0.31; spin.add(band);
+  // index fixe au-dessus de la roue : aligner la poignée rouge dessus = barre à zéro
+  const idx = new THREE.Shape(); idx.moveTo(0, 0); idx.lineTo(-0.035, 0.06); idx.lineTo(0.035, 0.06); idx.closePath();
+  const pointer = mesh(new THREE.ExtrudeGeometry(idx, { depth: 0.02, bevelEnabled: false }), M.brass, false); pointer.position.set(0, 0.44, -0.01);
+  const arm = mesh(new THREE.BoxGeometry(0.02, 0.5, 0.02), M.brass, false); arm.position.set(0, 0.2, -0.13);
+  const armTop = mesh(new THREE.BoxGeometry(0.02, 0.02, 0.14), M.brass, false); armTop.position.set(0, 0.46, -0.07);
+  g.add(pointer, arm, armTop);
   const axle = mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.2, 8).rotateX(Math.PI / 2), M.iron, false); axle.position.z = -0.1;
   const stand = mesh(new THREE.BoxGeometry(0.1, 0.2, 0.1), M.brass, false); stand.position.set(0, -0.08, -0.14);
   g.add(spin, axle, stand);
@@ -763,27 +816,28 @@ function manualTexture(): THREE.CanvasTexture {
   g.fillStyle = '#2a1a0c'; g.textAlign = 'left';
   g.font = 'bold 23px Georgia'; g.fillText('Note du précédent capitaine', 18, 36);
   g.font = '16px Georgia';
+  g.font = '15px Georgia';
   const lines = [
-    'LE BALLON (à l\'arrière du pont, en haut) :',
-    '• Il porte grâce à l\'air CHAUD. Plus chaud = monte.',
-    '• VEILLEUSE allumée, sinon pas de brûleur.',
-    '• BRÛLEUR RÉGUL. : chauffe continue (croisière).',
-    '• GROS BRÛLEUR : coup de chauffe, gourmand.',
-    '• SOUPAPE : vide l\'air chaud = descendre.',
-    '• Au-delà de 120 °C, l\'enveloppe s\'abîme.',
-    '• LEST : vidanger pour monter d\'urgence.',
-    'LA VAPEUR (chaufferie) :',
-    '• Pelleter (soute → foyer). TIRAGE = feu vif.',
-    '• Pression 8–11 bar. INJECTEUR : eau.',
-    '• RÉGULATEUR + MARCHE : hélices.',
-    '• ALTERNATEUR : charge les accus (lumière).',
-    'COMMANDES : maintenir le clic gauche et',
-    'glisser la souris dans le sens voulu.',
-    'Barre : E pour prendre le poste.',
+    'AU RÉVEIL, TOUT EST FROID ET ÉTEINT :',
+    '1. Pelleter 10–15 kg (soute → foyer), allumer.',
+    '2. Ouvrir le TIRAGE. Attendre 8 bar. INJECTEUR.',
+    '3. ALTERNATEUR un peu ouvert (ampèremètre +).',
+    '4. VEILLEUSE, puis BRÛLEUR RÉGUL. : chauffer.',
+    'LE GAZ : une seule réserve de bouteilles pour',
+    'veilleuse, brûleur régul. et gros brûleur',
+    '(cadran « Gaz brûleurs »). Le gros brûleur',
+    'en brûle 3 fois plus. Rachat aux pontons.',
+    'LE BALLON : plus chaud = monte. SOUPAPE =',
+    'descendre, LEST = monter. Max 120 °C.',
+    'Pression 8–11 bar. RÉGULATEUR + MARCHE.',
+    'COMMANDES : clic gauche = action simple ;',
+    'vanne, levier : maintenir clic gauche et',
+    'glisser, ou molette. Clic droit : longue-vue.',
+    'Barre : poignée rouge sur l\'index = droit.',
     '',
     'Ne descendez JAMAIS dans la brume. — A.',
   ];
-  lines.forEach((l, i) => g.fillText(l, 18, 66 + i * 26));
+  lines.forEach((l, i) => g.fillText(l, 18, 62 + i * 25.5));
   return texture;
 }
 

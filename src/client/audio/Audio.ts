@@ -101,7 +101,8 @@ export class Audio {
       case 'crateDown': this.burst(0.25, 'lowpass', 300, 0.5 * a, 1); this.tone(90, 0.2, 0.3 * a, 'sine'); break;
       case 'moor': this.burst(0.8, 'bandpass', 700, 0.3 * a, 4); this.tone(180, 0.3, 0.2 * a, 'square', 600); break;
       case 'unmoor': this.burst(0.6, 'bandpass', 900, 0.3 * a, 4); break;
-      case 'fill': this.burst(2.5, 'lowpass', 350, 0.4 * a, 1); break;
+      case 'fill': this.burst(2.5, 'lowpass', 350, 0.4 * a, 1); this.tone(880, 0.6, 0.2 * a, 'sine'); setTimeout(() => this.tone(1175, 0.8, 0.18 * a, 'sine'), 140); break;
+      case 'deny': this.tone(180, 0.18, 0.3 * a, 'square', 700); setTimeout(() => this.tone(150, 0.25, 0.3 * a, 'square', 600), 200); break;
       case 'ignite': this.burst(1.0, 'lowpass', 400, 0.6 * a, 1); break;
       case 'cough': this.burst(0.25, 'bandpass', 350, 0.6, 3); break;
       case 'splash': this.burst(0.5, 'highpass', 1500, 0.3 * a, 1); break;

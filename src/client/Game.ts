@@ -10,6 +10,7 @@ import { windAt, rainAt, cloudAt, turbulenceAt, barometerReading } from '../shar
 import { WeatherView } from './render/WeatherView';
 import { Environment } from './render/Environment';
 import { CityView } from './render/CityView';
+import { FacilityBoard } from './render/FacilityBoard';
 import { ShipView } from './render/ShipView';
 import { crateMesh, npcMesh } from './render/ActorsView';
 import { Particles } from './render/Particles';
@@ -36,6 +37,7 @@ export class Game {
   readonly audio = new Audio();
   private env: Environment;
   private city: CityView;
+  private board: FacilityBoard;
   private ships = new Map<string, ShipView>();
   private crates = new Map<string, THREE.Object3D>();
   private npcs: { root: THREE.Object3D; legs: THREE.Object3D[]; phase: number }[] = [];
@@ -73,6 +75,8 @@ export class Game {
     this.input = new Input(canvas);
     this.env = new Environment(this.scene);
     this.city = new CityView(conn.def);
+    this.board = new FacilityBoard(conn.def);
+    this.scene.add(this.board.group);
     this.scene.add(this.city.group, this.camera, this.particles.points, this.weather.group);
     // petit réservoir de lumières, déplacé sur les réverbères les plus proches
     for (let i = 0; i < 3; i++) {
@@ -201,7 +205,6 @@ export class Game {
         this.dragTarget = me.focus;
         continue;
       }
-      if (p === 'click' && focusDef?.kind === 'helm') continue;
       conn.send({ kind: 'use', playerId: me.id, dir: 1 });
     }
     for (const code of inp.takeCodes()) {
@@ -304,6 +307,13 @@ export class Game {
     }
     this.camera.position.copy(eye);
     this.camera.quaternion.copy(look);
+    // clic droit maintenu : on plisse les yeux / longue-vue (lire un cadran, la carte, l'horizon)
+    {
+      const target = inp.rmb && inp.locked ? 26 : 72;
+      const fov = this.camera.fov + (target - this.camera.fov) * Math.min(1, dt * 10);
+      if (Math.abs(fov - this.camera.fov) > 0.01) { this.camera.fov = fov; this.camera.updateProjectionMatrix(); }
+      inp.sensScale = this.camera.fov / 72;
+    }
 
     // objet tenu
     this.shovel.visible = me.held.kind === 'coal';
@@ -311,6 +321,7 @@ export class Game {
 
     // ----- surbrillance de l'objet visé -----
     this.updateHighlight(me.focus);
+    this.board.update(me, st.ships[me.shipId], st.tick, this.camera.position, this.city.interactables);
 
     // ----- environnement -----
     const night = this.env.night;

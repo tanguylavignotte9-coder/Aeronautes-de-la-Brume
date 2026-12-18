@@ -4,6 +4,10 @@ export class Input {
   yaw = 0;
   pitch = 0;
   lmb = false;
+  /** Clic droit maintenu : longue-vue (zoom). */
+  rmb = false;
+  /** Facteur appliqué à la sensibilité (réduit pendant le zoom). */
+  sensScale = 1;
   locked = false;
   sensitivity = 0.0022;
   /** Pendant un glissé de commande, la souris déplace la commande et non le regard. */
@@ -27,22 +31,25 @@ export class Input {
     addEventListener('mousemove', (e) => {
       if (!this.locked) return;
       if (this.dragging) { this.dragDX += e.movementX; this.dragDY += e.movementY; return; }
-      this.yaw -= e.movementX * this.sensitivity;
-      this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch - e.movementY * this.sensitivity));
+      const k = this.sensitivity * this.sensScale;
+      this.yaw -= e.movementX * k;
+      this.pitch = Math.max(-1.45, Math.min(1.45, this.pitch - e.movementY * k));
     });
     addEventListener('mousedown', (e) => {
       if (!this.locked) return;
       if (e.button === 0) { this.lmb = true; this.presses.push('click'); }
+      if (e.button === 2) this.rmb = true;
     });
     addEventListener('mouseup', (e) => {
       if (e.button === 0) { this.lmb = false; this.dragging = false; }
+      if (e.button === 2) this.rmb = false;
     });
     addEventListener('contextmenu', (e) => e.preventDefault());
     addEventListener('wheel', (e) => { if (this.locked) this.wheel += Math.sign(-e.deltaY); }, { passive: true });
     document.addEventListener('pointerlockchange', () => { this.locked = document.pointerLockElement === this.el; if (!this.locked) this.release(); });
   }
 
-  private release() { this.keys.clear(); this.lmb = false; this.dragging = false; this.dragDX = this.dragDY = 0; }
+  private release() { this.keys.clear(); this.lmb = false; this.rmb = false; this.dragging = false; this.dragDX = this.dragDY = 0; }
 
   lock() { void this.el.requestPointerLock(); }
 

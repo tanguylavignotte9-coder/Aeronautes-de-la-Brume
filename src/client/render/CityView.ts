@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { WorldDef, CityDef, TowerDef, HouseDef } from '../../shared/sim/worldGen';
+import { PIER_GANGWAY } from '../../shared/sim/worldGen';
 import { rightOf, forwardOf } from '../../shared/math';
 import { mats } from './materials';
 import { worldBox, placed, merge, mesh } from './geo';
@@ -276,11 +277,29 @@ export class CityView {
       for (let a = 0; a <= p.length; a += 3) {
         const q = at(a, -(p.width / 2 - 0.05), 0.55);
         B.add(M.blackIron, placed(new THREE.CylinderGeometry(0.05, 0.07, 1.1, 6), q.x, q.y, q.z));
-        if (a > 2) {
+        if (a > 2 && (a < PIER_GANGWAY.a0 - 0.6 || a > PIER_GANGWAY.a1 + 0.6)) {
           const b = at(a, p.width / 2 - 0.25, 0.3);
           B.add(M.blackIron, placed(new THREE.CylinderGeometry(0.13, 0.18, 0.6, 8), b.x, b.y, b.z));
           B.add(M.blackIron, placed(new THREE.CylinderGeometry(0.2, 0.2, 0.08, 8), b.x, b.y + 0.3, b.z));
         }
+      }
+      // passerelle vers le flanc du navire amarré (tablier, mains courantes, haubans)
+      {
+        const G = PIER_GANGWAY, gs = (G.s0 + G.s1) / 2, gl = G.s1 - G.s0, ga = (G.a0 + G.a1) / 2;
+        const gm = at(ga, gs, -0.1);
+        B.add(M.deck, placed(worldBox(gl, 0.2, G.a1 - G.a0, 2), gm.x, gm.y, gm.z, p.yaw));
+        for (const a of [G.a0, G.a1]) {
+          const rl = at(a, gs, 1.05);
+          B.add(M.brass, placed(worldBox(gl, 0.07, 0.07, 1), rl.x, rl.y, rl.z, p.yaw));
+          const rm = at(a, gs, 0.55);
+          B.add(M.blackIron, placed(worldBox(gl, 0.04, 0.04, 1), rm.x, rm.y, rm.z, p.yaw));
+          for (const sd of [G.s0 + 0.08, G.s1 - 0.08, gs]) {
+            const q = at(a, sd, 0.52);
+            B.add(M.blackIron, placed(new THREE.CylinderGeometry(0.04, 0.05, 1.05, 6), q.x, q.y, q.z));
+          }
+        }
+        // longerons sous le tablier
+        for (const a of [G.a0 + 0.3, ga, G.a1 - 0.3]) B.add(M.rustIron, beam(at(a, G.s0, -0.3), at(a, G.s1, -0.3), 0.14, 0.18));
       }
       // jambes de force en treillis sous le ponton
       for (let a = 6; a <= p.length; a += 9) {

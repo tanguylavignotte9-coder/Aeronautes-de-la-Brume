@@ -7,7 +7,7 @@ import type { CrateState, GameEvent, PlayerState, ShipState, WorldState } from '
 import { generateWorld, type WorldDef } from './worldGen';
 import { PhysicsWorld, initPhysics } from './physicsWorld';
 import { SHIP, SHIP_CARGO_SLOTS, SHIP_CONTROLS, CRATE_SIZE, controlDef, type ShipControlDef } from './shipLayout';
-import { newShip, stepShipSystems, stepShipMotion, findBerth, BALLOON } from './airship';
+import { newShip, coldStart, ambientTemp, stepShipSystems, stepShipMotion, findBerth, BALLOON } from './airship';
 import { stepEconomy, cityById, freeHubSlots, GAS_PRICE, WATER_PRICE } from './economy';
 import { spawnNpcs, stepNpcs, spawnAiShips, stepAiShip } from './npc';
 import { newWeather, stepWeather, type StormCell } from './weather';
@@ -44,7 +44,7 @@ export class Simulation {
     this.def = generateWorld(seed);
     this.rng = new Rng(seed ^ 0x9e3779b9);
     this.phys = new PhysicsWorld(this.def);
-    this.state = { tick: 0, hours: START_HOUR, wind: v3(2, 0, 1), weather: newWeather(), ships: {}, players: {}, crates: {}, npcs: [], events: [], nextId: 1 };
+    this.state = { tick: 0, hours: START_HOUR, wind: v3(2, 0, 1), weather: newWeather(new Rng((Date.now() ^ (seed * 2654435761)) >>> 0)), ships: {}, players: {}, crates: {}, npcs: [], events: [], nextId: 1 };
     spawnNpcs(this.state, this.def, this.rng);
     spawnAiShips(this.state, this.def);
     for (const s of Object.values(this.state.ships)) this.phys.addShip(s.id, s.pos, s.yaw);
@@ -79,6 +79,7 @@ export class Simulation {
     const shipId = `ship-${id}`;
     const ship = newShip(shipId, 'L\'Albatros', pier.berth.pos, pier.berth.yaw, false);
     ship.moored = { cityId: city.id, pier: pierIdx, yaw: pier.berth.yaw };
+    coldStart(ship, ambientTemp(this.state, ship.pos));
     this.state.ships[shipId] = ship;
     this.phys.addShip(shipId, ship.pos, ship.yaw);
     const spawn = this.quartersSpawn(ship);
@@ -86,7 +87,7 @@ export class Simulation {
     const p: PlayerState = {
       id, name, pos: feet, velY: 0, yaw: spawn.yaw, pitch: 0, carryYaw: 0, grounded: true, onShip: shipId, shipId, piloting: null,
       held: { kind: 'none' }, money: 60, lastCity: city.id, focus: null, blackout: 1, choke: 0,
-      sequence: { kind: 'wake', t: 0, reason: '' }, log: [],
+      sequence: { kind: 'wake', t: 0, reason: '' }, log: [], note: null,
     };
     this.state.players[id] = p;
     this.phys.addPlayer(id, feet);
@@ -183,7 +184,18 @@ export class Simulation {
     const c = s.controls;
     if (!pi) { c.blast = c.ventPull = c.ballastPull = false; return; }
     const before = [c.rudder, c.throttle, c.burnerReg];
-    c.rudder = clamp(c.rudder + pi.rudder * 0.7 * DT, -1, 1);
+    // cran du zéro : la barre marque un temps d'arrêt quand elle passe au milieu
+    const hold = this.rudderHold.get(s.id) ?? 0;
+    if (pi.rudder === 0) this.rudderHold.set(s.id, 0);
+    else if (c.rudder === 0 && hold < 0.3) this.rudderHold.set(s.id, hold + DT);
+    else {
+      const r0 = c.rudder;
+      c.rudder = clamp(c.rudder + pi.rudder * 0.7 * DT, -1, 1);
+      if (r0 !== 0 && Math.sign(r0) !== Math.sign(c.rudder)) {
+        c.rudder = 0; this.rudderHold.set(s.id, 0);
+        this.emit('clank', localToWorld(SHIP.standPoint, s.pos, s.yaw));
+      }
+    }
     c.throttle = clamp(c.throttle + pi.throttle * 0.45 * DT, 0, 1);
     c.burnerReg = clamp(c.burnerReg + pi.burnerReg * 0.35 * DT, 0, 1);
     const after = [c.rudder, c.throttle, c.burnerReg];
@@ -249,6 +261,9 @@ export class Simulation {
       case 'lights': this.useControl(p, s, controlDef('lights')!, 1); break;
     }
   }
+
+  /** Temps passé au cran zéro de la barre, par navire. */
+  private rudderHold = new Map<string, number>();
 
   /** Accumulateur de glissé pour les commandes à crans (levier de marche). */
   private notchAcc = new Map<string, number>();
@@ -471,30 +486,44 @@ export class Simulation {
     const ship = this.state.ships[p.shipId];
     const city = cityById(this.def, t.cityId);
     const pier = city.piers[t.pier];
+    const at = t.what === 'coal' ? pier.coalChute : t.what === 'water' ? pier.waterPipe : pier.gasPump;
+    const target = `pier:${t.cityId}:${t.pier}:${t.what}`;
+    const say = (text: string, ok: boolean) => {
+      p.note = { target, text, ok, tick: this.state.tick };
+      if (!ok) this.emit('deny', at);
+    };
     if (!ship?.moored || ship.moored.cityId !== t.cityId || ship.moored.pier !== t.pier) {
-      this.emit('clank', t.what === 'coal' ? pier.coalChute : t.what === 'water' ? pier.waterPipe : pier.gasPump);
+      say(ship?.moored ? 'Votre navire est amarré à un autre quai' : 'Navire non amarré à ce quai', false);
       return;
     }
     if (t.what === 'coal') {
-      const kg = Math.min(SHIP.caps.coal - ship.tanks.coal, Math.floor(p.money / city.coalPrice));
-      if (kg < 1) return;
+      const room = SHIP.caps.coal - ship.tanks.coal;
+      if (room < 1) return say('Soute déjà pleine', false);
+      const kg = Math.min(room, Math.floor(p.money / city.coalPrice));
+      if (kg < 1) return say('Bourse insuffisante', false);
       const cost = Math.ceil(kg * city.coalPrice);
       ship.tanks.coal += kg; p.money -= cost;
-      this.emit('fill', pier.coalChute);
+      this.emit('fill', at);
+      say(`+${Math.round(kg)} kg de charbon  (-${cost} c.)${kg < room ? ' — bourse vide' : ''}`, true);
       this.log(p, `Charbon : +${Math.round(kg)} kg, -${cost} c.`);
     } else if (t.what === 'water') {
       const kg = Math.max(0, SHIP.caps.water - ship.tanks.water) + Math.max(0, SHIP.caps.ballast - ship.tanks.ballast);
       const cost = Math.ceil(kg * WATER_PRICE);
-      if (kg < 1 || cost > p.money) return;
+      if (kg < 1) return say('Réservoirs déjà pleins', false);
+      if (cost > p.money) return say(`Bourse insuffisante (${cost} c. requis)`, false);
       ship.tanks.water = SHIP.caps.water; ship.tanks.ballast = SHIP.caps.ballast; p.money -= cost;
-      this.emit('fill', pier.waterPipe);
+      this.emit('fill', at);
+      say(`Eau et lest remplis : +${Math.round(kg)} kg  (-${cost} c.)`, true);
       this.log(p, `Eau et lest remplis, -${cost} c.`);
     } else {
-      const kg = Math.min(SHIP.caps.fuel - ship.balloon.fuel, Math.floor(p.money / GAS_PRICE));
-      if (kg < 1) return;
+      const room = SHIP.caps.fuel - ship.balloon.fuel;
+      if (room < 1) return say('Bouteilles de gaz déjà pleines', false);
+      const kg = Math.min(room, Math.floor(p.money / GAS_PRICE));
+      if (kg < 1) return say('Bourse insuffisante', false);
       const cost = Math.ceil(kg * GAS_PRICE);
       ship.balloon.fuel += kg; p.money -= cost;
-      this.emit('fill', pier.gasPump);
+      this.emit('fill', at);
+      say(`+${Math.round(kg)} kg de gaz  (-${cost} c.)${kg < room ? ' — bourse vide' : ''}`, true);
       this.log(p, `Gaz des brûleurs : +${Math.round(kg)} kg, -${cost} c.`);
     }
   }
@@ -509,6 +538,12 @@ export class Simulation {
         t.ship.controls[k] = clamp(t.ship.controls[k] + amount * 0.05 * (t.def.continuous.max - t.def.continuous.min) / 2, t.def.continuous.min, t.def.continuous.max);
         this.emit('valve', t.ship.pos);
       } else if (t.def.kind === 'reverser') this.useControl(p, t.ship, t.def, amount > 0 ? 1 : -1);
+      else if (t.def.kind === 'helm' && !t.ship.ai) {
+        const c = t.ship.controls, r0 = c.rudder;
+        c.rudder = clamp(c.rudder + amount * 0.05, -1, 1);
+        if (Math.abs(c.rudder) < 0.025 || (r0 !== 0 && Math.sign(r0) !== Math.sign(c.rudder))) c.rudder = 0;
+        this.emit('valve', t.ship.pos);
+      }
     }
   }
 

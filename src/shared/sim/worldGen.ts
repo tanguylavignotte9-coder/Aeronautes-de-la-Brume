@@ -240,6 +240,10 @@ export const PORT_DEPTH = 26;
 export const HUB_DEPTH = 13;
 export const PIER_LENGTH = 34;
 export const PIER_SPACING = 22;
+/** Écart latéral du poste d'amarrage : les hélices (±5,9 m) restent au large du ponton. */
+export const PIER_BERTH_SIDE = 2 + 6.5;
+/** Passerelle ponton → navire (le long du ponton, et en travers depuis son bord). */
+export const PIER_GANGWAY = { a0: 16.8, a1: 21.2, s0: 1.9, s1: PIER_BERTH_SIDE - 3.3 - 0.06 };
 export const FOOT_HALF = 22;
 /** Étendue du monde (m, demi-côté). */
 export const WORLD_HALF = 10000;
@@ -422,7 +426,7 @@ function generateCity(rng: Rng, s: CitySpec): CityDef {
     };
     piers.push({
       root, dir: portDir, yaw: portYaw, length, width, number: lats.indexOf(lateral) + 1,
-      berth: { pos: at(19, width / 2 + SHIP_HALF_WIDTH + 0.25), yaw: portYaw },
+      berth: { pos: at(19, PIER_BERTH_SIDE), yaw: portYaw },
       coalChute: at(12, 1.5, 1.0),
       waterPipe: at(10, 1.5, 1.0),
       gasPump: at(8, 1.5, 1.0),

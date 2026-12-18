@@ -2,6 +2,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import type { Vec3 } from '../math';
 import { rightOf, vadd, vscale, localToWorld } from '../math';
 import type { WorldDef, CityDef } from './worldGen';
+import { PIER_GANGWAY } from './worldGen';
 import { SHIP_COLLIDERS, CRATE_SIZE } from './shipLayout';
 import { PLAYER_HALF_HEIGHT, PLAYER_RADIUS } from '../constants';
 
@@ -94,6 +95,14 @@ export class PhysicsWorld {
         this.box({ x: far.x, y: y + 0.55, z: far.z }, { x: 0.05, y: 0.55, z: p.length / 2 }, p.yaw);
         const end = vadd(p.root, vscale(p.dir, p.length - 0.05));
         this.box({ x: end.x, y: y + 0.55, z: end.z }, { x: p.width / 2, y: 0.55, z: 0.05 }, p.yaw);
+        // passerelle vers le flanc du navire : tablier + deux mains courantes
+        const G = PIER_GANGWAY, gs = (G.s0 + G.s1) / 2, ga = (G.a0 + G.a1) / 2;
+        const gw = vadd(vadd(p.root, vscale(p.dir, ga)), vscale(rightOf(p.yaw), gs));
+        this.box({ x: gw.x, y: y - 0.1, z: gw.z }, { x: (G.s1 - G.s0) / 2, y: 0.1, z: (G.a1 - G.a0) / 2 }, p.yaw);
+        for (const a of [G.a0, G.a1]) {
+          const rp = vadd(vadd(p.root, vscale(p.dir, a)), vscale(rightOf(p.yaw), gs));
+          this.box({ x: rp.x, y: y + 0.55, z: rp.z }, { x: (G.s1 - G.s0) / 2, y: 0.55, z: 0.04 }, p.yaw);
+        }
       }
     }
     for (const r of def.ruins) {

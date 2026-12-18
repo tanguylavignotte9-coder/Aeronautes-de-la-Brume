@@ -22,7 +22,7 @@ const SAFETY_BAR = 12;
 /** Ballon : volume « effectif » (m³), capacité thermique (kJ/K), pertes (kW/K). */
 export const BALLOON = {
   volume: 42000,
-  heatCap: 1100,
+  heatCap: 1430,
   loss: 7,
   ventLoss: 40,
   pilotKW: 30,
@@ -55,6 +55,17 @@ export function balloonLift(s: ShipState, world: WorldState): number {
   return Math.max(0, BALLOON.volume * airDensity(s.pos.y) * (1 - ta / te) * (1 - s.balloon.damage * 0.5));
 }
 
+/** Navire du joueur au réveil : tout est éteint et froid, à lui de tout mettre en route. */
+export function coldStart(s: ShipState, ambient: number) {
+  const c = s.controls;
+  c.pilotLit = false; c.burnerReg = 0; c.burnerMain = 0; c.alternator = 0; c.lights = false;
+  c.damper = 0.3; c.injector = 0; c.throttle = 0; c.reverser = 0; c.doorOpen = false;
+  s.fire = { coal: 0, temp: ambient, lit: false };
+  s.boiler.temp = ambient; s.boiler.pressure = 0;
+  s.balloon.temp = ambient;
+  s.electric.lit = false;
+}
+
 export function newShip(id: string, name: string, pos: Vec3, yaw: number, isAI: boolean): ShipState {
   return {
     id, name, isAI, pos: { ...pos }, vel: v3(), yaw, yawRate: 0, pitch: 0, roll: 0,
@@ -67,7 +78,7 @@ export function newShip(id: string, name: string, pos: Vec3, yaw: number, isAI: 
     boiler: { water: 300, temp: 150, pressure: saturationBar(150) - 1, damage: 0, safetyOpen: false },
     engine: { rpm: 0, crank: 0 },
     balloon: { temp: 80, fuel: 220, damage: 0, heatKW: 0, wet: 0 },
-    electric: { charge: 0.75, gen: 0, lit: true },
+    electric: { charge: 0.75, gen: 0, drain: 0, lit: true },
     tanks: { coal: 320, water: 700, ballast: 900 },
     hull: 1,
     moored: null,
@@ -154,6 +165,7 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
   const e = s.electric;
   e.gen = altSteam > 0 ? (altSteam / 0.05) * 0.012 * Math.min(1, gauge / 4) : 0;
   const drain = c.lights ? 0.0035 : 0.0003;
+  e.drain = drain;
   e.charge = clamp(e.charge + (e.gen - drain) * dt, 0, 1);
   e.lit = c.lights && e.charge > 0.02;
 
@@ -242,8 +254,9 @@ export function stepShipMotion(s: ShipState, ctx: ShipStepCtx) {
   // l'air qui monte ou descend entraîne le ballon (ascendances, rabattants)
   const fy = (s.lift - mass) * GRAVITY - 650 * rel.y * Math.abs(rel.y) - 300 * rel.y;
   const inertia = mass * 1.3; // masse ajoutée de l'air déplacé
+  const inertiaY = mass * 1.7; // verticalement, le ballon entraîne bien plus d'air
   s.vel.x += (fx / inertia) * dt;
-  s.vel.y += (fy / inertia) * dt;
+  s.vel.y += (fy / inertiaY) * dt;
   s.vel.z += (fz / inertia) * dt;
 
   // gouvernail : efficace avec la vitesse, un peu avec le souffle des hélices

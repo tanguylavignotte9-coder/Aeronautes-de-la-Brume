@@ -46,7 +46,7 @@ export interface ShipState {
   /** wet : eau de pluie retenue par l'enveloppe (kg). */
   balloon: { temp: number; fuel: number; damage: number; heatKW: number; wet: number };
   /** Électricité de bord (accumulateurs 0..1) produite par l'alternateur à vapeur. */
-  electric: { charge: number; gen: number; lit: boolean };
+  electric: { charge: number; gen: number; drain: number; lit: boolean };
   tanks: { coal: number; water: number; ballast: number };
   hull: number;
   moored: { cityId: string; pier: number; yaw: number } | null;
@@ -110,6 +110,8 @@ export interface PlayerState {
   sequence: { kind: 'respawn' | 'sleep' | 'wake'; t: number; reason: string } | null;
   /** Dernières lignes du carnet de bord (diégétique). */
   log: string[];
+  /** Dernier retour d'une installation de quai (affiché sur son cadran). */
+  note: { target: string; text: string; ok: boolean; tick: number } | null;
 }
 
 export interface NpcState {
@@ -130,7 +132,9 @@ export type GameEventKind =
   | 'coin' | 'shovel' | 'coalIn' | 'explosion' | 'thud' | 'clank' | 'valve'
   | 'bell' | 'crateDown' | 'crateUp' | 'moor' | 'unmoor' | 'fill' | 'splash' | 'ignite' | 'cough'
   /** Éclair (pos = point d'impact) ; strike = foudre sur un dirigeable. */
-  | 'lightning' | 'strike' | 'gust';
+  | 'lightning' | 'strike' | 'gust'
+  /** Refus d'une installation (sonnette sèche, deux coups). */
+  | 'deny';
 
 export interface GameEvent { kind: GameEventKind; pos: Vec3; tick: number }
 

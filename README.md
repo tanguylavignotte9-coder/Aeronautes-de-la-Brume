@@ -30,9 +30,10 @@ npm run typecheck
 |---|---|
 | Se déplacer | ZQSD (AZERTY) / WASD (QWERTY) — touches physiques |
 | Courir / sauter | Maj / Espace |
-| Utiliser l'objet visé (porte, interrupteur, caisse, couchette…) | E ou clic gauche |
-| Vanne, levier, barre | **maintenir le clic gauche et glisser la souris** dans le sens voulu (ou molette) |
-| Prendre le poste de pilotage | E en visant la barre |
+| Action simple sur l'objet visé (porte, interrupteur, caisse, couchette, installations de quai…) | **clic gauche** (ou E) |
+| Vanne, levier, barre (manœuvre) | **maintenir le clic gauche et glisser la souris** dans le sens voulu, **ou molette** |
+| Zoom / longue-vue (lire un cadran, la carte, scruter l'horizon) | **maintenir le clic droit** |
+| Prendre le poste de pilotage | clic gauche (ou E) en visant la barre |
 | Plein écran / outils dev | F11 / F12 |
 | Panneau de performance | F3 (touches 1 à 6 : réglages graphiques à chaud) |
 | Rapport de performance (10 s) | F4 → fichier dans `rapports/` + presse-papier |
@@ -56,6 +57,10 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
 
 ## Boucle de jeu (MVP)
 
+- **Démarrage à froid** : au réveil, le navire est entièrement éteint (foyer vide, chaudière
+  froide, veilleuse éteinte, brûleurs et alternateur fermés). Pelletez 10–15 kg dans le foyer,
+  allumez, ouvrez le tirage, attendez la pression ; ouvrez l'alternateur ; allumez la veilleuse
+  puis le brûleur régulateur pour chauffer le ballon avant de larguer les amarres.
 - **Chaufferie** : pelletez le charbon de la soute vers le foyer, réglez le tirage,
   alimentez la chaudière avec l'injecteur. Pression trop haute : la soupape crache ;
   trop d'eau manquante ou surpression prolongée : la chaudière explose.
@@ -65,12 +70,23 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   et livre de bord), puis la chaufferie (soute, foyer, chaudière, alternateur, machine).
 - **Portance (montgolfière)** : le ballon porte parce que son air est plus chaud que l'air
   ambiant. Une veilleuse entretient la flamme ; le brûleur régulateur chauffe en continu,
-  le gros brûleur donne des coups de chauffe. Le gaz des brûleurs est embarqué dans des
-  bouteilles (à racheter aux pontons). La soupape vide l'air chaud pour descendre, le lest
+  le gros brûleur donne des coups de chauffe. **Les trois (veilleuse, régulateur, gros
+  brûleur) puisent dans la même réserve de gaz** — des bouteilles, cadran « Gaz brûleurs »
+  du tableau — à racheter aux pontons : la veilleuse en consomme très peu, le régulateur
+  ouvert en grand environ 9 kg/min, le gros brûleur environ 24 kg/min. Le ballon a de
+  l'inertie : la chauffe et le refroidissement mettent du temps à se faire sentir. La soupape vide l'air chaud pour descendre, le lest
   se vidange pour monter. Au-delà de 120 °C l'enveloppe s'abîme. La masse embarquée
   (charbon, eau, gaz, caisses) et la température de l'air (jour/nuit, altitude) comptent.
 - **Vapeur** : elle entraîne les hélices (régulateur + levier de marche) et un alternateur
   qui charge les accumulateurs : l'éclairage de bord s'éteint quand ils sont vides.
+  Au-dessus de l'alternateur, un ampèremètre (+ = les accus se chargent, − = ils se vident)
+  et un répétiteur des accus. Au foyer, un cadran « Charge » donne les kilos de charbon dans
+  le feu (visibles aussi porte ouverte) ; un cadran « Soute » donne la réserve.
+- **Pontons** : goulotte à charbon, eau et gaz ont chacune un cadran de comptoir qui
+  s'allume quand on s'en approche : réserve du navire, prix, et résultat de la dernière
+  action (« +120 kg de charbon », « Soute déjà pleine », « Navire non amarré à ce quai »,
+  « Bourse insuffisante »…), avec une sonnerie de réussite ou de refus. Une passerelle relie
+  le ponton au flanc du navire amarré.
 - **Brume** : sous l'altitude 0 la coque se corrode, l'enveloppe se ronge, et l'on suffoque.
 - **Le monde** : environ 20 × 20 km de mer de brume, hérissée de près de 1 900 ruines
   (anciens quartiers en amas, tours isolées) et dix villes perchées, de 2 à 10 km les unes
@@ -104,7 +120,12 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   société, destination, poids, prime ; tableau des affrètements au comptoir). Portez la caisse
   à la main de la halle jusqu'à votre navire, volez jusqu'à la ville indiquée, puis déposez-la
   sur un emplacement de la **Réception** de sa halle : vous êtes payé comptant.
-- **Météo** : un baromètre suit le passage des dépressions (cycles d'environ 40 min). Quand
+- **Météo** : un baromètre suit le passage des dépressions (cycles de 35 à 50 min, tirés au
+  hasard à chaque partie, avec des aléas). Les événements sont tirés avec une probabilité
+  décroissante selon leur violence : averses légères fréquentes, fortes averses moins,
+  orages (pression < 1008 hPa) rares, gros orages (< 999 hPa) très rares. Les cellules
+  sont de larges plafonds nuageux (300 à 950 m de rayon) sous lesquels tombe un voile de
+  pluie diffus. Quand
   la pression baisse, le vent forcit et des averses puis des orages naissent au vent et
   dérivent avec lui (on les voit arriver : nuages, rideaux de pluie, éclairs, tonnerre
   retardé par la distance). Effets sur le pilotage :
