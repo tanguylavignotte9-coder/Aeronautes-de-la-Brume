@@ -3,7 +3,7 @@ import { DT } from '../constants';
 import { type Vec3, v3, vadd, vscale, yawFromDir, forwardOf, wrapAngle, clamp, rightOf } from '../math';
 import type { Rng } from '../rng';
 import type { NpcState, ShipState, WorldState } from './state';
-import { type CityDef, type WorldDef, streetNode } from './worldGen';
+import { type CityDef, type WorldDef, streetNode, isHome } from './worldGen';
 import { newShip } from './airship';
 
 /* ------------------------------------------------------------------ */
@@ -59,8 +59,8 @@ const plans = new WeakMap<NpcState, NpcPlan>();
 
 export function spawnNpcs(world: WorldState, def: WorldDef, rng: Rng) {
   for (const c of def.cities) {
-    const homes = c.houses.map((h, i) => (h.kind === 'house' ? i : -1)).filter((i) => i >= 0);
-    const count = 20;
+    const homes = c.houses.map((h, i) => (isHome(h.kind) ? i : -1)).filter((i) => i >= 0);
+    const count = Math.round(clamp(c.houses.length / 3.5, 12, 20));
     for (let k = 0; k < count; k++) {
       const role: NpcState['role'] = k < 7 ? 'docker' : k < 10 ? 'merchant' : 'citizen';
       const home = rng.pick(homes);
@@ -78,14 +78,14 @@ function planFor(npc: NpcState, c: CityDef): NpcPlan {
   let p = plans.get(npc);
   if (!p) {
     const r = hash(npc.look);
-    const homes = c.houses.map((h, i) => (h.kind === 'house' ? i : -1)).filter((i) => i >= 0);
+    const homes = c.houses.map((h, i) => (isHome(h.kind) ? i : -1)).filter((i) => i >= 0);
     const home = homes[r % homes.length];
     let work: Poi;
     const mid = Math.round(c.half / c.cell);
     if (npc.role === 'docker') work = portPoi(c, r);
     else if (npc.role === 'merchant') work = r % 2 ? portPoi(c, r * 3 + 1) : nodePoi(c, mid - 1 + (r % 2) * 2, mid - 1 + ((r >> 3) % 2) * 2, v3(((r >> 5) % 5) - 2, 0, ((r >> 8) % 5) - 2));
     else {
-      const others = c.houses.map((h, i) => (h.kind !== 'house' ? i : -1)).filter((i) => i >= 0);
+      const others = c.houses.map((h, i) => (!isHome(h.kind) && h.kind !== 'heap' ? i : -1)).filter((i) => i >= 0);
       work = housePoi(c, others[r % others.length]);
     }
     p = { home, work, tavern: c.houses.findIndex((h) => h.kind === 'tavern'), npc, at: housePoi(c, home) };
@@ -159,7 +159,7 @@ function workSpot(w: Poi, rng: Rng): Poi {
 /* Dirigeables marchands PNJ                                           */
 /* ------------------------------------------------------------------ */
 
-const CRUISE_ALT = 150;
+const CRUISE_ALT = 200;
 
 /** Premier ponton libre d'une ville (le ponton 0 de Haute-Cuivre est celui du joueur). */
 function freePier(world: WorldState, c: CityDef, self?: ShipState): number {
@@ -171,8 +171,19 @@ function freePier(world: WorldState, c: CityDef, self?: ShipState): number {
   return -1;
 }
 
+/** Destination tirée au sort, les villes proches plus souvent que les lointaines. */
+export function pickDestination(def: WorldDef, from: CityDef, rng: Rng): CityDef {
+  const opts = def.cities.filter((c) => c !== from);
+  const w = opts.map((c) => 1 / Math.max(1500, Math.hypot(c.center.x - from.center.x, c.center.z - from.center.z)));
+  let r = rng.next() * w.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < opts.length; i++) { r -= w[i]; if (r <= 0) return opts[i]; }
+  return opts[opts.length - 1];
+}
+
 export function spawnAiShips(world: WorldState, def: WorldDef) {
-  const names = [['Le Goéland', 'vigie'], ['La Bastide', 'cendres'], ['Le Héron', 'cuivre'], ['La Mouette Grise', 'vigie'], ['Le Cormoran', 'cendres']] as const;
+  const names = [['Le Goéland', 'vigie'], ['La Bastide', 'cendres'], ['Le Héron', 'cuivre'], ['La Mouette Grise', 'ondine'], ['Le Cormoran', 'haubans'],
+    ['Le Fou de Bassan', 'vitriol'], ['Le Martinet', 'chancellerie'], ['La Pie-Grièche', 'helices'], ['Le Vanneau', 'rouille'], ['La Sterne', 'ecluse'],
+    ['Le Grand-Duc', 'cendres'], ['La Bergeronnette', 'haubans']] as const;
   names.forEach(([name, home], k) => {
     const c = def.cities.find((cc) => cc.id === home)!;
     const pi = freePier(world, c);
@@ -192,8 +203,8 @@ export function stepAiShip(s: ShipState, world: WorldState, def: WorldDef, rng: 
   if (ai.state === 'docked') {
     s.engine.rpm *= 0.98;
     if (world.hours < ai.waitUntil) return;
-    const options = def.cities.filter((c) => c.id !== s.moored?.cityId);
-    const dest = rng.pick(options);
+    const here = def.cities.find((c) => c.id === s.moored?.cityId)!;
+    const dest = pickDestination(def, here, rng);
     const pi = freePier(world, dest, s);
     if (pi < 0) { ai.waitUntil = world.hours + 0.3; return; }
     const from = def.cities.find((c) => c.id === s.moored!.cityId)!.piers[s.moored!.pier];
@@ -221,20 +232,23 @@ export function stepAiShip(s: ShipState, world: WorldState, def: WorldDef, rng: 
   const last = ai.path.length === 1;
   const desiredYaw = dh > 3 ? yawFromDir(v3(dx, 0, dz)) : s.yaw;
   const firstLeg = ai.path.length === 5;
+  const close = dh < 60;
   const err = wrapAngle(desiredYaw - s.yaw);
   // à l'appareillage on recule, à l'accostage on s'aligne sur le ponton
   if (!firstLeg) {
-    s.yawRate = clamp(err * 0.4, -0.09, 0.09);
+    s.yawRate = close && !last ? s.yawRate * 0.95 : clamp(err * 0.4, -0.09, 0.09);
     if (last && dh < 30) {
       const pierYaw = wrapAngle(def.cities.find((c) => c.id === ai.targetCity)!.piers[ai.targetPier].berth.yaw + Math.PI);
       s.yawRate = clamp(wrapAngle(pierYaw - s.yaw) * 0.5, -0.09, 0.09);
     }
     s.yaw = wrapAngle(s.yaw + s.yawRate * DT);
   }
-  const wantSpeed = firstLeg ? 3 : last ? Math.min(9, 0.25 * dh + 0.5) : Math.abs(err) > 0.6 ? 5 : 14;
+  // près du point (montée, descente, accostage) : on s'y laisse glisser, sans tourner autour
+  const wantSpeed = firstLeg ? 3 : last ? Math.min(9, 0.25 * dh + 0.5) : close ? Math.min(5, 0.3 * dh + 0.5) : Math.abs(err) > 1.2 ? 4 : Math.abs(err) > 0.6 ? 7 : 14;
   ai.speed += clamp(wantSpeed - ai.speed, -0.3 * DT * 10, 0.3 * DT * 10);
-  const dirX = firstLeg ? dx / (dh || 1) : forwardOf(s.yaw).x;
-  const dirZ = firstLeg ? dz / (dh || 1) : forwardOf(s.yaw).z;
+  const direct = firstLeg || last || close || Math.abs(err) > 1.2;
+  const dirX = direct ? dx / (dh || 1) : forwardOf(s.yaw).x;
+  const dirZ = direct ? dz / (dh || 1) : forwardOf(s.yaw).z;
   const hspeed = Math.min(ai.speed, dh / DT);
   s.vel = v3(dirX * hspeed, clamp(dy * 0.3, -2.5, 2.5), dirZ * hspeed);
   s.pos.x += s.vel.x * DT; s.pos.y += s.vel.y * DT; s.pos.z += s.vel.z * DT;

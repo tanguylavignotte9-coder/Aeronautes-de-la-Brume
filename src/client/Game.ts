@@ -233,6 +233,11 @@ export class Game {
         this.ships.set(s.id, v);
         this.scene.add(v.group);
       }
+      // au-delà de la brume : invisible, inutile de l'animer
+      const cp = this.camera.position;
+      const far = s.id !== me.shipId && (s.pos.x - cp.x) ** 2 + (s.pos.z - cp.z) ** 2 > 3500 * 3500;
+      v.group.visible = !far;
+      if (far) continue;
       v.update(s, st, dt, this.shipPose(s, alpha), this.camera.position);
       v.setDetail(v.group.position.distanceToSquared(this.camera.position) < 150 * 150);
     }
@@ -247,11 +252,12 @@ export class Game {
         const slot = conn.def.cities.find((x) => x.id === loc.cityId)!.hub.slots[loc.slot];
         if (obj.parent !== this.scene) this.scene.add(obj);
         obj.position.set(slot.pos.x, slot.pos.y, slot.pos.z); obj.rotation.set(0, slot.yaw, 0); obj.scale.setScalar(1);
+        obj.visible = (slot.pos.x - this.camera.position.x) ** 2 + (slot.pos.z - this.camera.position.z) ** 2 < 900 * 900;
       } else if (c.loc.kind === 'ship') {
         const v = this.ships.get(c.loc.shipId);
         if (v && obj.parent !== v.group) v.group.add(obj);
         const p = SHIP_CARGO_SLOTS[c.loc.slot];
-        obj.position.set(p.x, p.y, p.z); obj.rotation.set(0, 0, 0); obj.scale.setScalar(1);
+        obj.position.set(p.x, p.y, p.z); obj.rotation.set(0, 0, 0); obj.scale.setScalar(1); obj.visible = true;
       } else if (c.loc.kind === 'held') {
         const holder = st.players[c.loc.playerId];
         if (holder?.id === me.id) {
@@ -317,7 +323,7 @@ export class Game {
     this.wx.gust = Math.max(0, Math.hypot(wnd.x, wnd.z) - 6) / 14 * (0.5 + turbulenceAt(st, camPos));
     this.env.update(st.hours, camPos, wnd, this.time, { cloud: this.wx.cloud, rain: this.wx.rain, flash: this.weather.flash });
     this.weather.update(dt, st, camPos, this.wx.rain, shelter, wnd, 1 - night, shelter >= 1 ? 3.2 : 0);
-    this.city.update(st.hours, night);
+    this.city.update(st.hours, night, camPos, this.time);
     this.updateLampLights(night);
 
     // ----- particules -----
@@ -374,7 +380,7 @@ export class Game {
 
     // ----- textes diégétiques -----
     this.ledgerTimer -= dt;
-    if (this.ledgerTimer <= 0) { this.ledgerTimer = 0.5; this.updateLedger(); }
+    if (this.ledgerTimer <= 0) { this.ledgerTimer = 0.5; this.updateLedger(); this.updateChart(); }
     this.boardTimer -= dt;
     if (this.boardTimer <= 0) { this.boardTimer = 2; this.updateBoards(); }
 
@@ -409,7 +415,7 @@ export class Game {
 
   private shipParticles(s: ShipState, dt: number) {
     const v = this.ships.get(s.id);
-    if (!v) return;
+    if (!v || !v.group.visible) return;
     const camD = this.camera.position.distanceTo(v.group.position);
     if (camD > 1500) return;
     const world = (p: THREE.Vector3) => p.clone().applyMatrix4(v.group.matrixWorld);
@@ -500,7 +506,7 @@ export class Game {
 
   private updateLampLights(night: number) {
     const cam = this.camera.position;
-    const lamps = this.city.lampPositions
+    const lamps = this.city.lampsNear(cam, 250)
       .map((p) => ({ p, d: p.distanceToSquared(cam) }))
       .sort((a, b) => a.d - b.d)
       .slice(0, this.lampLights.length);
@@ -510,6 +516,81 @@ export class Game {
       l.position.copy(lamp.p);
       l.intensity = 6 * Math.min(1, (night - 0.35) * 4);
     });
+  }
+
+  private chartBase: HTMLCanvasElement | null = null;
+
+  /** Carte de navigation du poste : villes, phares, ruines, cap et position du navire. */
+  private updateChart() {
+    const st = this.conn.state;
+    const me = st.players[this.conn.playerId];
+    const view = this.ships.get(me.shipId);
+    const ship = st.ships[me.shipId];
+    if (!view?.chart || !ship) return;
+    const def = this.conn.def;
+    const { ctx: g, w: W, h: H } = view.chart;
+    const M0 = { x: 10, y: 38, s: 400 };
+    const EXT = 10600;
+    const toC = (x: number, z: number) => [M0.x + ((x + EXT) / (2 * EXT)) * M0.s, M0.y + ((z + EXT) / (2 * EXT)) * M0.s] as const;
+    if (!this.chartBase) {
+      const c = document.createElement('canvas'); c.width = W; c.height = H;
+      const b = c.getContext('2d')!;
+      b.fillStyle = '#e2d3aa'; b.fillRect(0, 0, W, H);
+      const grd = b.createRadialGradient(W / 2, H / 2, 100, W / 2, H / 2, 380);
+      grd.addColorStop(0, 'rgba(0,0,0,0)'); grd.addColorStop(1, 'rgba(90,60,20,0.35)');
+      b.fillStyle = grd; b.fillRect(0, 0, W, H);
+      b.fillStyle = '#2a1608'; b.font = 'bold 17px Georgia'; b.textAlign = 'center';
+      b.fillText('CARTE DES CIMES — MER DE BRUME', W / 2, 24);
+      b.strokeStyle = '#5a3a1a'; b.lineWidth = 2; b.strokeRect(M0.x, M0.y, M0.s, M0.s);
+      // carroyage de 2 km
+      b.lineWidth = 1; b.strokeStyle = 'rgba(90,60,30,0.25)'; b.font = '9px Georgia'; b.fillStyle = 'rgba(60,40,20,0.7)';
+      for (let k = -10000; k <= 10000; k += 2000) {
+        const [x0, y0] = toC(k, -EXT), [x1, y1] = toC(-EXT, k);
+        b.beginPath(); b.moveTo(x0, y0); b.lineTo(x0, y0 + M0.s); b.stroke();
+        b.beginPath(); b.moveTo(x1, y1); b.lineTo(x1 + M0.s, y1); b.stroke();
+      }
+      // ruines émergées : écueils
+      b.fillStyle = 'rgba(70,60,50,0.45)';
+      for (const r of def.ruins) if (r.top > 0) { const [x, y] = toC(r.x, r.z); b.fillRect(x - 0.8, y - 0.8, 1.6, 1.6); }
+      for (const c of def.cities) {
+        const [x, y] = toC(c.center.x, c.center.z);
+        b.fillStyle = '#7a3a1a'; b.beginPath(); b.arc(x, y, 5, 0, Math.PI * 2); b.fill();
+        b.strokeStyle = '#2a1608'; b.lineWidth = 1.5; b.stroke();
+        b.fillStyle = '#2a1608'; b.font = 'bold 11px Georgia'; b.textAlign = x > M0.x + M0.s - 90 ? 'right' : 'left';
+        const dx = b.textAlign === 'right' ? -8 : 8;
+        b.fillText(c.name, x + dx, y - 2);
+        b.font = 'italic 9px Georgia';
+        b.fillText(`${Math.round(c.center.y)} m · phare ${'•'.repeat(c.beaconFlashes)}`, x + dx, y + 9);
+      }
+      // légende : échelle et nord
+      const lx = M0.x + M0.s + 12;
+      b.textAlign = 'left'; b.font = '10px Georgia'; b.fillStyle = '#2a1608';
+      const km5 = (5000 / (2 * EXT)) * M0.s;
+      b.fillText('Échelle', lx, 70);
+      b.fillRect(lx, 78, km5, 3); b.fillRect(lx, 74, 1.5, 10); b.fillRect(lx + km5, 74, 1.5, 10);
+      b.fillText('5 km', lx + 4, 96);
+      b.beginPath(); b.moveTo(lx + 40, 120); b.lineTo(lx + 32, 150); b.lineTo(lx + 40, 144); b.lineTo(lx + 48, 150); b.closePath(); b.fill();
+      b.font = 'bold 14px Georgia'; b.fillText('N', lx + 35, 168);
+      b.font = '9.5px Georgia';
+      ['Phares : compter', 'les éclats', 'entre deux nuits.', '', '▲ notre navire', '○ livraison', '· ruines émergées'].forEach((l, i) => b.fillText(l, lx, 200 + i * 14));
+      this.chartBase = c;
+    }
+    g.drawImage(this.chartBase, 0, 0);
+    // destinations des caisses à bord
+    const dests = new Set(ship.cargoSlots.filter(Boolean).map((id) => st.crates[id!]?.to).filter(Boolean));
+    g.strokeStyle = '#a01e10'; g.lineWidth = 2;
+    for (const c of def.cities) if (dests.has(c.id)) { const [x, y] = toC(c.center.x, c.center.z); g.beginPath(); g.arc(x, y, 10, 0, Math.PI * 2); g.stroke(); }
+    // le navire
+    const [sx, sy] = toC(ship.pos.x, ship.pos.z);
+    const fx = -Math.sin(ship.yaw), fy = -Math.cos(ship.yaw);
+    g.fillStyle = '#a01e10';
+    g.beginPath(); g.moveTo(sx + fx * 9, sy + fy * 9); g.lineTo(sx - fx * 5 - fy * 5, sy - fy * 5 + fx * 5); g.lineTo(sx - fx * 5 + fy * 5, sy - fy * 5 - fx * 5); g.closePath(); g.fill();
+    g.fillStyle = '#2a1608'; g.font = '10px Georgia'; g.textAlign = 'left';
+    const lx = M0.x + M0.s + 12;
+    g.fillText(`Alt. ${Math.round(ship.pos.y)} m`, lx, 320);
+    const hdg = ((-ship.yaw * 180) / Math.PI + 360) % 360;
+    g.fillText(`Cap ${Math.round(hdg)}°`, lx, 334);
+    view.chart.tex.needsUpdate = true;
   }
 
   private updateLedger() {

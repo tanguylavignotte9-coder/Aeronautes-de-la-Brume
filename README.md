@@ -72,12 +72,33 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
 - **Vapeur** : elle entraîne les hélices (régulateur + levier de marche) et un alternateur
   qui charge les accumulateurs : l'éclairage de bord s'éteint quand ils sont vides.
 - **Brume** : sous l'altitude 0 la coque se corrode, l'enveloppe se ronge, et l'on suffoque.
+- **Le monde** : environ 20 × 20 km de mer de brume, hérissée de près de 1 900 ruines
+  (anciens quartiers en amas, tours isolées) et dix villes perchées, de 2 à 10 km les unes
+  des autres. Au-delà de 2 à 3 km tout se perd dans la brume : on navigue à la carte et
+  aux phares.
 - **Villes** : chacune repose sur le sommet d'un ancien gratte-ciel (le « pied »), ceinturé
   d'acier, d'où partent des contreforts qui portent une plateforme bien plus large, en
-  encorbellement. Brique noircie, cuivre, laiton, manufactures et leurs cheminées, usine à gaz.
-- **Port** : un grand quai longe un côté de la ville ; 7 pontons numérotés (QUAI 1 à 7) en
-  partent, chacun avec goulotte à charbon, eau et gaz des brûleurs. Les dirigeables PNJ
-  choisissent un ponton libre.
+  encorbellement. Chaque ville a son caractère (matériaux, toits, place, industries) :
+  - *Haute-Cuivre* (70 m) — la ville-horloge : brique et cuivre, fonderie, chaudronnerie, horlogerie ;
+  - *La Vigie* (105 m) — village perché des serres et des moulins à vent, enduit clair et tuiles ;
+  - *Port-des-Cendres* (50 m) — houillères, verrerie, tas de charbon, brique noircie, marché ;
+  - *Sainte-Ondine* (60 m) — châteaux d'eau et citernes, distillerie, blanchisserie ;
+  - *Les Haubans* (80 m) — chantiers aéronavals en bois goudronné, ville tenue par des
+    câbles à une vieille tour voisine, cale sèche suspendue sous son rebord ;
+  - *Saint-Vitriol* (65 m) — chimistes et teinturiers, sphères de stockage, cornue monumentale ;
+  - *La Chancellerie* (90 m) — pierre de taille, combles à la Mansart, coupoles, banque et imprimerie ;
+  - *Gué-des-Hélices* (75 m) — motoristes : bancs d'essai d'hélices qui tournent, ateliers ;
+  - *Basse-Rouille* (40 m) — bas quartier de bicoques en planches et tôle, linge aux fenêtres ;
+  - *Belle-Écluse* (125 m) — la haute ville : hôtels particuliers, opéra, parfumerie, confiserie.
+- **Port** : un grand quai longe un côté de la ville ; 5 à 8 pontons numérotés (QUAI n) en
+  partent, chacun avec goulotte à charbon, eau et gaz des brûleurs. Une douzaine de
+  dirigeables marchands PNJ circulent de ville en ville (à 200 m d'altitude) et choisissent
+  un ponton libre.
+- **Navigation** : une carte est punaisée dans le poste de pilotage (villes, altitudes,
+  ruines émergées, échelle, nord, position et cap du navire, destinations des caisses à
+  bord entourées de rouge). Chaque ville a un phare au sommet de sa plus haute flèche : il
+  donne de 1 à 4 éclats puis une pause, et se voit à travers la brume ; la carte indique le
+  nombre d'éclats de chaque ville.
 - **Halle aux marchandises** : en amont des quais, sous une voûte de cuivre, trois sociétés
   industrielles par ville tiennent un comptoir et y déposent leurs caisses (étiquette :
   société, destination, poids, prime ; tableau des affrètements au comptoir). Portez la caisse

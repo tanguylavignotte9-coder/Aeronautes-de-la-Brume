@@ -61,6 +61,8 @@ export class ShipView {
   private cabinLight = new THREE.PointLight(0xffd090, 0, 8, 1.4);
   private flicker = 1;
   ledger: { ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture; last: string } | null = null;
+  /** Carte de navigation punaisée dans le poste. */
+  chart: { ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture; w: number; h: number } | null = null;
   /** Points d'émission (repère local) pour les particules et le son. */
   readonly chimneyTop = new THREE.Vector3(0, 3.45, 11.6);
   readonly safetyValve = new THREE.Vector3(0.6, 2.75, 7.2);
@@ -142,6 +144,19 @@ export class ShipView {
     }));
     keys.position.set(-1.35, 2.15, -8.82); keys.rotation.y = 0.12; keys.rotation.x = -0.08;
     if (isPlayer) g.add(keys);
+    if (isPlayer) {
+      const tc = textCanvas(512, 448);
+      const chart = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.7), new THREE.MeshStandardMaterial({ map: tc.texture, roughness: 0.95 }));
+      chart.position.set(1.33, 2.1, -8.82); chart.rotation.y = -0.12; chart.rotation.x = -0.08;
+      const board = mesh(new THREE.BoxGeometry(0.86, 0.76, 0.02), M.darkWood, false);
+      board.position.set(0, 0, -0.015);
+      chart.add(board);
+      for (const [px, py] of [[-0.37, 0.32], [0.37, 0.32], [-0.37, -0.32], [0.37, -0.32]]) {
+        const pin = mesh(new THREE.SphereGeometry(0.012, 6, 4), M.brass, false); pin.position.set(px, py, 0.008); chart.add(pin);
+      }
+      g.add(chart);
+      this.chart = { ctx: tc.ctx, tex: tc.texture, w: 512, h: 448 };
+    }
 
     /* ---------------- écoutille, escalier, quartiers ---------------- */
     for (const st of find((b) => b.c.x > HATCH.x0 && b.c.z < HATCH.zTop && b.c.z > HATCH.zBottom && b.c.y < -0.2 && b.h.y < 1.4 && !near(b.h.x, 0.05))) {

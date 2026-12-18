@@ -152,7 +152,7 @@ export class Environment {
 
     // brouillard atmosphérique (plus dense dans la brume)
     const under = camPos.y < FOG_TOP;
-    const fogCol = horizon.clone().lerp(new THREE.Color(0x8a8a70), 0.25);
+    const fogCol = horizon.clone().lerp(new THREE.Color(0x8a8a70), 0.04 + 0.21 * day).multiplyScalar(0.62 + 0.38 * day);
     if (under) {
       this.fog.color.set(0x4a5638).multiplyScalar(0.3 + 0.7 * day);
       this.fog.density = 0.06;

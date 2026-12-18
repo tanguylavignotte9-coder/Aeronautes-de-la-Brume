@@ -1,4 +1,5 @@
 import type { WorldDef, CityDef } from './worldGen';
+import { pickDestination } from './npc';
 import type { WorldState, CrateState } from './state';
 import type { Rng } from '../rng';
 
@@ -29,7 +30,7 @@ export function stepEconomy(world: WorldState, def: WorldDef, rng: Rng) {
       const free = freeHubSlots(world, c, k);
       if (!free.length) return;
       const slot = rng.pick(free);
-      const dest = rng.pick(def.cities.filter((o) => o.id !== c.id));
+      const dest = pickDestination(def, c, rng);
       const mass = Math.round(rng.range(120, 420) / 10) * 10;
       const dist = Math.hypot(dest.center.x - c.center.x, dest.center.z - c.center.z);
       const reward = Math.round((dist / 1000) * (25 + mass * 0.11) * rng.range(0.85, 1.2));

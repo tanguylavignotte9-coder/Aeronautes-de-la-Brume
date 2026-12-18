@@ -2,7 +2,7 @@ import { DT, FOG_TOP, GRAVITY } from '../constants';
 import { clamp, forwardOf, rightOf, localToWorld, vdot, wrapAngle, type Vec3, v3 } from '../math';
 import type { ShipState, WorldState, CrateState } from './state';
 import { SHIP, SHIP_HULL_SPHERES, SHIP_CARGO_SLOTS } from './shipLayout';
-import type { WorldDef, PierDef } from './worldGen';
+import { type WorldDef, type PierDef, obstaclesNear } from './worldGen';
 import { windAt, rainAt, turbulenceAt, weatherTempOffset } from './weather';
 
 /**
@@ -271,7 +271,8 @@ export function stepShipMotion(s: ShipState, ctx: ShipStepCtx) {
 function collideShip(s: ShipState, ctx: ShipStepCtx) {
   for (const sp of SHIP_HULL_SPHERES) {
     const c = localToWorld(sp.c, s.pos, s.yaw);
-    for (const o of ctx.def.obstacles) {
+    for (const k of obstaclesNear(ctx.def, c.x, c.z, sp.r + 2)) {
+      const o = ctx.def.obstacles[k];
       if (c.x + sp.r < o.min.x || c.x - sp.r > o.max.x || c.y + sp.r < o.min.y || c.y - sp.r > o.max.y || c.z + sp.r < o.min.z || c.z - sp.r > o.max.z) continue;
       const px = clamp(c.x, o.min.x, o.max.x), py = clamp(c.y, o.min.y, o.max.y), pz = clamp(c.z, o.min.z, o.max.z);
       let nx = c.x - px, ny = c.y - py, nz = c.z - pz;
