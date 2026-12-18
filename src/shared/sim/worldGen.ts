@@ -1,4 +1,5 @@
 import { Rng } from '../rng';
+import type { GoodCat } from './market';
 import { type AABB, type Vec3, forwardOf, rightOf, yawFromDir, vadd, vscale, v3 } from '../math';
 import { WORLD_SEED } from '../constants';
 
@@ -45,25 +46,24 @@ export interface PortDef {
   halfLen: number;
   depth: number;
 }
-/** Comptoir d'une société dans la halle aux marchandises. */
-export interface StallDef {
+/** Société de la ville : elle confie ses expéditions au bureau des affrètements. */
+export interface CompanyDef {
   company: string;
   trade: string;
   produces: string[];
-  /** Centre du comptoir (au sol), orientation (face vers le port). */
-  counter: Vec3;
-  yaw: number;
-  width: number;
 }
-/** Emplacement de caisse de la halle (stall = -1 : réception des livraisons). */
-export interface HubSlot { pos: Vec3; yaw: number; stall: number }
+/** Emplacement de caisse de la halle (reception : dépôt des livraisons ; sinon caisse en partance). */
+export interface HubSlot { pos: Vec3; yaw: number; reception: boolean }
 export interface HubDef {
   /** Centre du sol de la halle. */
   center: Vec3;
   yaw: number;
   halfLen: number;
   depth: number;
-  stalls: StallDef[];
+  /** Bureau des affrètements de la ville : deux guichets (centre au sol). */
+  office: Vec3[];
+  /** Bourse des marchandises (tableau des cours). */
+  market: Vec3;
   reception: Vec3;
   slots: HubSlot[];
 }
@@ -79,6 +79,9 @@ export interface CityDef {
   foot: TowerDef;
   port: PortDef;
   hub: HubDef;
+  /** Sociétés de la ville et besoins par catégorie (marché). */
+  companies: CompanyDef[];
+  needs: Partial<Record<GoodCat, number>>;
   piers: PierDef[];
   lamps: Vec3[];
   /** Sommets des cheminées d'usine (fumée). */
@@ -117,7 +120,7 @@ export function obstaclesNear(def: WorldDef, x: number, z: number, r: number): n
   return out;
 }
 
-interface Company { company: string; trade: string; produces: string[] }
+type Company = CompanyDef;
 interface CitySpec {
   id: string; name: string; x: number; z: number; y: number; coal: number; clock?: boolean;
   /** Taille de la grille (cases de 12 m), nombre de pontons, probabilité qu'une case soit vide. */
@@ -128,6 +131,8 @@ interface CitySpec {
   spires: [number, number];
   beacon: number;
   companies: Company[];
+  /** Besoins de la ville par catégorie de marchandise (0 = aucun, 1,2 = très demandé). */
+  needs: Partial<Record<GoodCat, number>>;
   haubans?: boolean;
 }
 
@@ -141,7 +146,10 @@ const CITY_SPECS: CitySpec[] = [
       { company: 'Fonderies Vasseur & Fils', trade: 'Fonderie', produces: ['Pièces mécaniques', 'Rivets', 'Engrenages'] },
       { company: 'Tuyauteries Grandmaison', trade: 'Chaudronnerie', produces: ['Tuyauterie', 'Vannes en laiton'] },
       { company: 'Horlogerie Delorme', trade: 'Horlogerie', produces: ['Mouvements d\'horlogerie', 'Manomètres'] },
+      { company: 'Laminoirs du Beffroi', trade: 'Laminoir', produces: ['Fil de laiton', 'Plaques de cuivre'] },
+      { company: 'Brasserie de la Tour', trade: 'Brasserie', produces: ['Bière', 'Malt'] },
     ],
+    needs: { combustible: 1.2, recup: 0.9, verre: 0.6, vivres: 0.7, energie: 0.5, construction: 0.5, cuir: 0.5 },
   },
   {
     id: 'vigie', name: 'La Vigie', x: 3200, z: -2600, y: 105, coal: 0.26, cells: 8, piers: 5, empty: 0.22,
@@ -151,7 +159,10 @@ const CITY_SPECS: CitySpec[] = [
       { company: 'Coopérative des Serres', trade: 'Vivres', produces: ['Vivres', 'Conserves', 'Semences'] },
       { company: 'Filatures du Belvédère', trade: 'Filature', produces: ['Tissus', 'Laine cardée'] },
       { company: 'Lampisterie Aubert', trade: 'Lampisterie', produces: ['Lampes', 'Mèches et huile'] },
+      { company: 'Moulins de la Vigie', trade: 'Minoterie', produces: ['Farine', 'Son'] },
+      { company: 'Ruchers du Belvédère', trade: 'Rucher', produces: ['Miel', 'Cire'] },
     ],
+    needs: { verre: 1.1, eau: 0.9, mecanique: 0.6, construction: 0.5, chimie: 0.5, combustible: 0.6 },
   },
   {
     id: 'cendres', name: 'Port-des-Cendres', x: -3100, z: -3400, y: 50, coal: 0.12, cells: 9, piers: 8, empty: 0.1,
@@ -161,7 +172,10 @@ const CITY_SPECS: CitySpec[] = [
       { company: 'Houillères de la Cendre', trade: 'Houillère', produces: ['Charbon fin', 'Coke'] },
       { company: 'Ferrailleurs Réunis', trade: 'Ferraille', produces: ['Ferraille', 'Tôles'] },
       { company: 'Verrerie Mazet', trade: 'Verrerie', produces: ['Verre', 'Bonbonnes'] },
+      { company: 'Briqueteries Noires', trade: 'Briqueterie', produces: ['Briques réfractaires', 'Tuiles'] },
+      { company: 'Fours à Chaux Pelletier', trade: 'Chaufour', produces: ['Chaux', 'Ciment'] },
     ],
+    needs: { vivres: 1.1, mecanique: 0.8, sante: 0.9, textile: 0.6, boissons: 0.7, eau: 0.8, energie: 0.6 },
   },
   {
     id: 'ondine', name: 'Sainte-Ondine', x: -6200, z: 1800, y: 60, coal: 0.2, cells: 8, piers: 6, empty: 0.16,
@@ -171,7 +185,10 @@ const CITY_SPECS: CitySpec[] = [
       { company: 'Distillerie des Brumes', trade: 'Eau', produces: ['Eau potable', 'Eau distillée'] },
       { company: 'Pompes Lefèvre', trade: 'Robinetterie', produces: ['Pompes', 'Robinets'] },
       { company: 'Blanchisserie de l\'Ondine', trade: 'Blanchisserie', produces: ['Linge', 'Savon'] },
+      { company: 'Glacières de l\'Ondine', trade: 'Glacière', produces: ['Glace', 'Vivres frais'] },
+      { company: 'Tonnellerie Brissac', trade: 'Tonnellerie', produces: ['Tonneaux', 'Citernes'] },
     ],
+    needs: { metal: 0.8, mecanique: 0.6, chimie: 0.7, combustible: 0.7, vivres: 0.6, construction: 0.6 },
   },
   {
     id: 'haubans', name: 'Les Haubans', x: 5400, z: 3600, y: 80, coal: 0.21, cells: 8, piers: 7, empty: 0.14,
@@ -181,7 +198,10 @@ const CITY_SPECS: CitySpec[] = [
       { company: 'Chantiers Aéronavals Morel', trade: 'Chantier', produces: ['Membrures', 'Nacelles'] },
       { company: 'Corderie du Pont', trade: 'Corderie', produces: ['Cordages', 'Haubans'] },
       { company: 'Voilerie Lemaître', trade: 'Voilerie', produces: ['Toile d\'enveloppe', 'Bâches'] },
+      { company: 'Goudronnerie Le Bihan', trade: 'Goudronnerie', produces: ['Goudron', 'Brai'] },
+      { company: 'Gréements Kervella', trade: 'Gréement', produces: ['Poulies', 'Ferrures de gréement'] },
     ],
+    needs: { metal: 1.1, mecanique: 0.8, textile: 0.7, combustible: 0.6, vivres: 0.7, energie: 0.6 },
   },
   {
     id: 'vitriol', name: 'Saint-Vitriol', x: -1500, z: 6200, y: 65, coal: 0.19, cells: 8, piers: 6, empty: 0.14,
@@ -191,7 +211,10 @@ const CITY_SPECS: CitySpec[] = [
       { company: 'Laboratoires Vitriol & Cie', trade: 'Chimie', produces: ['Acides', 'Sels'] },
       { company: 'Pharmacie Centrale Arnaud', trade: 'Pharmacie', produces: ['Remèdes', 'Masques filtrants'] },
       { company: 'Teintureries Roux', trade: 'Teinturerie', produces: ['Teintures', 'Pigments'] },
+      { company: 'Poudrerie Saint-Vitriol', trade: 'Poudrerie', produces: ['Poudre de mine', 'Mèches lentes'] },
+      { company: 'Savonnerie Faure', trade: 'Savonnerie', produces: ['Soude', 'Glycérine'] },
     ],
+    needs: { verre: 1.2, combustible: 0.9, eau: 1.0, metal: 0.5, vivres: 0.7 },
   },
   {
     id: 'chancellerie', name: 'La Chancellerie', x: 8200, z: -6400, y: 90, coal: 0.24, cells: 10, piers: 6, empty: 0.1,
@@ -201,7 +224,10 @@ const CITY_SPECS: CitySpec[] = [
       { company: 'Imprimerie Darcel', trade: 'Imprimerie', produces: ['Cartes de navigation', 'Journaux'] },
       { company: 'Papeteries de la Chancellerie', trade: 'Papeterie', produces: ['Papier', 'Encre'] },
       { company: 'Banque Hautmont', trade: 'Banque', produces: ['Valeurs scellées', 'Monnaie'] },
+      { company: 'Reliures Fontanel', trade: 'Reliure', produces: ['Registres', 'Livres'] },
+      { company: 'Étude Guérin', trade: 'Notariat', produces: ['Actes notariés'] },
     ],
+    needs: { luxe: 0.9, vivres: 0.8, instruments: 0.7, energie: 0.6, combustible: 0.6, menage: 0.6, boissons: 0.7 },
   },
   {
     id: 'helices', name: 'Gué-des-Hélices', x: -8000, z: -6800, y: 75, coal: 0.15, cells: 9, piers: 8, empty: 0.12,
@@ -211,7 +237,10 @@ const CITY_SPECS: CitySpec[] = [
       { company: 'Ateliers Cazenave', trade: 'Machines', produces: ['Machines à vapeur', 'Pistons'] },
       { company: 'Hélices Fontaine', trade: 'Hélices', produces: ['Hélices', 'Moyeux'] },
       { company: 'Accumulateurs Lacroix', trade: 'Électricité', produces: ['Accumulateurs', 'Fil de cuivre'] },
+      { company: 'Fonderie de Précision Lenoir', trade: 'Précision', produces: ['Roulements', 'Ressorts'] },
+      { company: 'Instruments Méric', trade: 'Instruments', produces: ['Boussoles', 'Altimètres'] },
     ],
+    needs: { metal: 1.2, combustible: 0.9, cuir: 0.7, chimie: 0.6, vivres: 0.6 },
   },
   {
     id: 'rouille', name: 'Basse-Rouille', x: 2400, z: 8400, y: 40, coal: 0.14, cells: 7, piers: 5, empty: 0.04,
@@ -221,7 +250,10 @@ const CITY_SPECS: CitySpec[] = [
       { company: 'Champignonnières Duval', trade: 'Vivres', produces: ['Champignons', 'Vivres séchés'] },
       { company: 'Récupération de Basse-Rouille', trade: 'Récupération', produces: ['Chiffons', 'Ferraille triée'] },
       { company: 'Tannerie Vidal', trade: 'Tannerie', produces: ['Cuir', 'Courroies'] },
+      { company: 'Fripiers de la Rouille', trade: 'Friperie', produces: ['Vêtements usagés', 'Couvertures'] },
+      { company: 'Distillerie Mallet', trade: 'Distillerie', produces: ['Eau-de-vie', 'Alcool à brûler'] },
     ],
+    needs: { vivres: 1.0, sante: 1.0, combustible: 0.8, menage: 0.8, textile: 0.5, eau: 0.7 },
   },
   {
     id: 'ecluse', name: 'Belle-Écluse', x: -500, z: -8600, y: 125, coal: 0.3, cells: 10, piers: 7, empty: 0.18,
@@ -231,7 +263,10 @@ const CITY_SPECS: CitySpec[] = [
       { company: 'Maison Valmont', trade: 'Soieries', produces: ['Soieries', 'Dentelles'] },
       { company: 'Parfumerie Delisle', trade: 'Parfumerie', produces: ['Parfums', 'Savons fins'] },
       { company: 'Confiserie Albaret', trade: 'Confiserie', produces: ['Confiseries', 'Thé'] },
+      { company: 'Orfèvrerie Saint-Clair', trade: 'Orfèvrerie', produces: ['Argenterie', 'Bijoux'] },
+      { company: 'Cave des Hauteurs', trade: 'Négoce de vins', produces: ['Vins fins', 'Liqueurs'] },
     ],
+    needs: { vivres: 0.9, instruments: 0.7, papier: 0.7, sante: 0.6, menage: 0.7, energie: 0.6, textile: 0.6 },
   },
 ];
 
@@ -397,20 +432,18 @@ function generateCity(rng: Rng, s: CitySpec): CityDef {
   const stacks: Vec3[] = [];
   for (const h of houses) if (h.kind === 'factory') stacks.push(v3(h.x + h.w * 0.3, center.y + (s.id === 'cendres' ? 28 : 22), h.z + h.d * 0.3));
 
-  // halle aux marchandises : trois comptoirs de sociétés et la réception des livraisons
+  // halle aux marchandises : bureau des affrètements de la ville (toutes les sociétés),
+  // réception des livraisons et bourse des marchandises
   const unit = 18;
   const units = [-1.5, -0.5, 0.5, 1.5].map((k) => k * unit);
   const receptionLat = units[2];
-  const stalls: StallDef[] = [];
   const slots: HubSlot[] = [];
-  const stallLats = [units[0], units[1], units[3]];
-  s.companies.forEach((co, k) => {
-    const lat = stallLats[k];
-    stalls.push({ company: co.company, trade: co.trade, produces: [...co.produces], counter: onPort(2.6, lat), yaw: portYaw, width: 8 });
-    for (const dl of [-4.5, -1.5, 1.5, 4.5]) slots.push({ pos: onPort(6.8, lat + dl), yaw: portYaw, stall: k });
-  });
-  for (const row of [6.2, 8.6]) for (const dl of [-3.6, -1.2, 1.2, 3.6]) slots.push({ pos: onPort(row, receptionLat + dl), yaw: portYaw, stall: -1 });
-  const hub: HubDef = { center: onPort(HUB_DEPTH / 2, 0), yaw: portYaw, halfLen: unit * 2, depth: HUB_DEPTH, stalls, reception: onPort(2.6, receptionLat), slots };
+  for (const row of [6.0, 8.3, 10.6]) for (const l of [-33, -30, -27, -24, -21, -15, -12, -9, -6, -3]) slots.push({ pos: onPort(row, l), yaw: portYaw, reception: false });
+  for (const row of [6.2, 8.6]) for (const dl of [-3.6, -1.2, 1.2, 3.6]) slots.push({ pos: onPort(row, receptionLat + dl), yaw: portYaw, reception: true });
+  const hub: HubDef = {
+    center: onPort(HUB_DEPTH / 2, 0), yaw: portYaw, halfLen: unit * 2, depth: HUB_DEPTH,
+    office: [onPort(2.6, units[0]), onPort(2.6, units[1])], market: onPort(2.6, units[3]), reception: onPort(2.6, receptionLat), slots,
+  };
 
   // pontons, perpendiculaires au quai (numérotés de gauche à droite)
   const piers: PierDef[] = [];
@@ -448,7 +481,7 @@ function generateCity(rng: Rng, s: CitySpec): CityDef {
   const highest = towers.reduce<TowerDef | null>((b, t) => (!b || t.top > b.top ? t : b), null);
   const beacon = highest ? v3(highest.x, highest.top + 13, highest.z) : onPort(HUB_DEPTH / 2, 0, 13);
 
-  return { id: s.id, name: s.name, center, half, cell, houses, towers, foot, port, hub, piers, lamps, stacks, coalPrice: s.coal, hasClock: !!s.clock, beacon, beaconFlashes: s.beacon };
+  return { id: s.id, name: s.name, center, half, cell, houses, towers, foot, port, hub, companies: s.companies.map((c) => ({ ...c, produces: [...c.produces] })), needs: { ...s.needs }, piers, lamps, stacks, coalPrice: s.coal, hasClock: !!s.clock, beacon, beaconFlashes: s.beacon };
 }
 
 function makeHouse(rng: Rng, s: CitySpec, kind: HouseKind, cx: number, cz: number, center: Vec3): HouseDef {

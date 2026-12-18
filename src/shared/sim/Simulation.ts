@@ -8,7 +8,7 @@ import { generateWorld, type WorldDef } from './worldGen';
 import { PhysicsWorld, initPhysics } from './physicsWorld';
 import { SHIP, SHIP_CARGO_SLOTS, SHIP_CONTROLS, CRATE_SIZE, controlDef, type ShipControlDef } from './shipLayout';
 import { newShip, coldStart, ambientTemp, stepShipSystems, stepShipMotion, findBerth, BALLOON } from './airship';
-import { stepEconomy, cityById, freeHubSlots, GAS_PRICE, WATER_PRICE } from './economy';
+import { stepEconomy, cityById, freeHubSlots, initMarket, marketDeliver, GAS_PRICE, WATER_PRICE } from './economy';
 import { spawnNpcs, stepNpcs, spawnAiShips, stepAiShip } from './npc';
 import { newWeather, stepWeather, type StormCell } from './weather';
 
@@ -44,7 +44,10 @@ export class Simulation {
     this.def = generateWorld(seed);
     this.rng = new Rng(seed ^ 0x9e3779b9);
     this.phys = new PhysicsWorld(this.def);
-    this.state = { tick: 0, hours: START_HOUR, wind: v3(2, 0, 1), weather: newWeather(new Rng((Date.now() ^ (seed * 2654435761)) >>> 0)), ships: {}, players: {}, crates: {}, npcs: [], events: [], nextId: 1 };
+    this.state = { tick: 0, hours: START_HOUR, wind: v3(2, 0, 1), weather: newWeather(new Rng((Date.now() ^ (seed * 2654435761)) >>> 0)), ships: {}, players: {}, crates: {}, npcs: [], events: [], nextId: 1, market: {} };
+    this.state.market = initMarket(this.def, this.rng);
+    // la halle n'est pas vide au lever : quelques offres déjà publiées
+    for (let k = 0; k < 24; k++) stepEconomy(this.state, this.def, this.rng);
     spawnNpcs(this.state, this.def, this.rng);
     spawnAiShips(this.state, this.def);
     for (const s of Object.values(this.state.ships)) this.phys.addShip(s.id, s.pos, s.yaw);
@@ -400,9 +403,10 @@ export class Simulation {
         this.emit('crateDown', p.pos);
         const city = cityById(this.def, t.cityId);
         // livraison : déposée à la réception de la ville destinataire
-        if (c.to === t.cityId && c.deliveredAt === null && city.hub.slots[t.slot].stall === -1) {
+        if (c.to === t.cityId && c.deliveredAt === null && city.hub.slots[t.slot].reception) {
           c.deliveredAt = this.state.tick;
           p.money += c.reward;
+          marketDeliver(this.state, c.to, c.cargo, c.mass);
           this.emit('coin', p.pos);
           this.log(p, `Livré : ${c.cargo} (${c.company}) à ${city.name}, +${c.reward} c.`);
         }

@@ -1,4 +1,5 @@
 import { windAt, turbulenceAt } from './weather';
+import { marketDeliver } from './economy';
 import { DT } from '../constants';
 import { type Vec3, v3, vadd, vscale, yawFromDir, forwardOf, wrapAngle, clamp, rightOf } from '../math';
 import type { Rng } from '../rng';
@@ -26,7 +27,7 @@ function portPoi(c: CityDef, r: number): Poi {
   const P = c.port, right = rightOf(P.yaw);
   const onPort = (along: number, lateral: number) => ({ ...vadd(vadd(P.root, vscale(P.dir, along)), vscale(right, lateral)), y: c.center.y });
   const latOf = (v: Vec3) => (v.x - P.root.x) * right.x + (v.z - P.root.z) * right.z;
-  const spots = [...c.hub.stalls.map((s) => s.counter), c.hub.reception];
+  const spots = [...c.hub.office, c.hub.reception, c.hub.market];
   // passages libres entre les comptoirs de la halle
   const gapOf = (l: number) => [-18, 0, 18].reduce((a, b) => (Math.abs(b - l) < Math.abs(a - l) ? b : a));
   if (r % 3 !== 0) {
@@ -220,6 +221,10 @@ export function stepAiShip(s: ShipState, world: WorldState, def: WorldDef, rng: 
       { ...to.berth.pos },
     ];
     ai.targetCity = dest.id;
+    // le marchand emporte ce que la ville d'arrivée réclame le plus parmi les produits d'ici
+    const dm = world.market?.[dest.id]?.demand ?? {};
+    const goods = here.companies.flatMap((co) => co.produces).filter((g) => dm[g] !== undefined);
+    ai.cargo = goods.sort((a, b) => dm[b] - dm[a])[0];
     ai.state = 'flying';
     s.moored = null;
     return;
@@ -269,6 +274,7 @@ export function stepAiShip(s: ShipState, world: WorldState, def: WorldDef, rng: 
       s.moored = { cityId: ai.targetCity, pier: ai.targetPier, yaw: wrapAngle(pier.berth.yaw + Math.PI) };
       ai.state = 'docked';
       ai.speed = 0;
+      if (ai.cargo) { marketDeliver(world, ai.targetCity, ai.cargo, 600); ai.cargo = undefined; }
       ai.waitUntil = world.hours + rng.range(1.5, 4);
     }
   }

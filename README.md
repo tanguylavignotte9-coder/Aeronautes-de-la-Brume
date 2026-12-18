@@ -115,11 +115,27 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   bord entourées de rouge). Chaque ville a un phare au sommet de sa plus haute flèche : il
   donne de 1 à 4 éclats puis une pause, et se voit à travers la brume ; la carte indique le
   nombre d'éclats de chaque ville.
-- **Halle aux marchandises** : en amont des quais, sous une voûte de cuivre, trois sociétés
-  industrielles par ville tiennent un comptoir et y déposent leurs caisses (étiquette :
-  société, destination, poids, prime ; tableau des affrètements au comptoir). Portez la caisse
-  à la main de la halle jusqu'à votre navire, volez jusqu'à la ville indiquée, puis déposez-la
-  sur un emplacement de la **Réception** de sa halle : vous êtes payé comptant.
+- **Halle aux marchandises** : en amont des quais, sous une voûte de cuivre. Chaque ville a
+  cinq sociétés, qui confient toutes leurs expéditions au **Bureau des affrètements** de la
+  ville : deux grands tableaux listent l'ensemble des caisses en partance (marchandise,
+  société, destination, poids, prime), posées dans une aire commune de 30 emplacements (au
+  plus 18 offres à la fois ; une offre non prise est retirée au bout de 36 h de jeu). Portez
+  la caisse à la main jusqu'à votre navire (6 emplacements sur le pont de chargement), volez
+  jusqu'à la ville indiquée, puis déposez-la sur un emplacement de la **Réception** de sa
+  halle : vous êtes payé comptant.
+- **Marché (offre et demande)** : chaque marchandise appartient à une catégorie (métaux,
+  vivres, chimie, luxe…) et chaque ville a des besoins selon sa spécialisation (la houillère
+  réclame des vivres et des remèdes, le chantier du métal, la cité chimique du verre…). Pour
+  chaque marchandise qu'elle ne produit pas, une ville a un cours de demande :
+  - livrer une caisse (vous ou un marchand PNJ) fait baisser ce cours ; il remonte peu à peu
+    vers son niveau de base ;
+  - des **pénuries** surviennent (environ une par demi-heure et par ville) : le cours bondit
+    pendant 12 à 30 h de jeu ;
+  - les sociétés expédient de préférence vers les villes demandeuses (sans les inonder : les
+    caisses déjà en route comptent), et la prime suit le cours au moment de la publication
+    (× 0,4 à × 1,4), la distance, le poids et la valeur de la marchandise ;
+  - la **Bourse des marchandises** de chaque halle affiche ce que la ville achète (cours,
+    tendance ▲▼, pénuries) et ce que produisent ses sociétés.
 - **Météo** : un baromètre suit le passage des dépressions (cycles de 35 à 50 min, tirés au
   hasard à chaque partie, avec des aléas). Les événements sont tirés avec une probabilité
   décroissante selon leur violence : averses légères fréquentes, fortes averses moins,

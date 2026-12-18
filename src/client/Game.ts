@@ -19,6 +19,7 @@ import { Audio } from './audio/Audio';
 import { Input } from './input/Input';
 import { loadQuality, saveQuality, type QualitySettings } from './Settings';
 import { PerfMonitor } from './debug/PerfMonitor';
+import { demandFactor } from '../shared/sim/market';
 import { GpuTimer } from './debug/GpuTimer';
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -636,27 +637,17 @@ export class Game {
 
   private updateBoards() {
     const st = this.conn.state;
-    const cityName = (id: string) => this.conn.def.cities.find((x) => x.id === id)?.name ?? id;
+    const def = this.conn.def;
+    const cityName = (id: string) => def.cities.find((x) => x.id === id)?.name ?? id;
+    const cam = this.camera.position;
     for (const b of this.city.boards) {
-      const city = this.conn.def.cities.find((c) => c.id === b.cityId)!;
-      let title: string, lines: string[];
-      if (b.stall >= 0) {
-        const stall = city.hub.stalls[b.stall];
-        const waiting = Object.values(st.crates).filter((c) => c.loc.kind === 'city' && c.loc.cityId === b.cityId && c.deliveredAt === null
-          && city.hub.slots[c.loc.slot]?.stall === b.stall);
-        title = `${stall.trade} — affrètements`;
-        lines = [
-          ...waiting.map((c) => `${c.cargo} → ${cityName(c.to)}  ${c.mass} kg  ${c.reward} c.`),
-          ...(waiting.length ? [] : ['Aucune caisse en partance.']),
-          '',
-          'Portez la caisse jusqu\'à votre navire.',
-          'Payé à la livraison, réception de la halle',
-          'de destination.',
-        ];
-      } else {
-        const here = Object.values(st.crates).filter((c) => c.loc.kind === 'city' && c.loc.cityId === b.cityId && city.hub.slots[c.loc.slot]?.stall === -1);
-        title = `Réception — ${city.name}`;
-        lines = [
+      const city = def.cities.find((c) => c.id === b.cityId)!;
+      // seuls les tableaux de la ville où l'on se trouve sont tenus à jour
+      if (Math.hypot(city.center.x - cam.x, city.center.z - cam.z) > city.half + 300) continue;
+      const g = b.ctx;
+      if (b.kind === 'reception') {
+        const here = Object.values(st.crates).filter((c) => c.loc.kind === 'city' && c.loc.cityId === b.cityId && city.hub.slots[c.loc.slot]?.reception);
+        const lines = [
           'Déposez ici les caisses adressées',
           `à ${city.name}. Paiement comptant.`,
           `Caisses reçues en attente d'enlèvement : ${here.length}`,
@@ -667,20 +658,100 @@ export class Game {
           '',
           barometerReading(st),
         ];
+        const title = `Réception — ${city.name}`;
+        const key = title + '|' + lines.join('|');
+        if (key === b.last) continue;
+        b.last = key;
+        paper(g, b.w, b.h);
+        g.font = 'bold 24px Georgia'; g.fillText(title, 18, 38, 476);
+        g.font = '17px Georgia';
+        lines.forEach((l, i) => g.fillText(l, 18, 70 + i * 23, 476));
+        b.tex.needsUpdate = true;
+        continue;
       }
-      const key = title + '|' + lines.join('|');
+      const m = st.market?.[city.id];
+      if (b.kind === 'offers') {
+        const offers = Object.values(st.crates)
+          .filter((c) => c.loc.kind === 'city' && c.loc.cityId === b.cityId && c.deliveredAt === null && !city.hub.slots[c.loc.slot]?.reception)
+          .sort((x, y) => y.reward - x.reward);
+        const per = 13;
+        const shown = offers.slice(b.page * per, (b.page + 1) * per);
+        const rows = shown.map((c) => {
+          const short = st.market?.[c.to]?.shortage[c.cargo] !== undefined;
+          return [c.cargo, c.company, cityName(c.to), `${c.mass} kg`, `${c.reward} c.`, short ? '!' : ''];
+        });
+        const key = b.page + '|' + offers.length + '|' + rows.map((r) => r.join(',')).join('|');
+        if (key === b.last) continue;
+        b.last = key;
+        paper(g, b.w, b.h);
+        g.font = 'bold 38px Georgia';
+        g.fillText(b.page === 0 ? `Affrètements — ${city.name}` : 'Affrètements (suite)', 28, 52, 700);
+        g.font = 'italic 22px Georgia'; g.textAlign = 'right';
+        g.fillText(`${offers.length} caisse${offers.length > 1 ? 's' : ''} en partance`, b.w - 28, 50);
+        g.textAlign = 'left';
+        const X = [28, 290, 560, 790, 900];
+        g.font = 'bold 21px Georgia';
+        ['Marchandise', 'Société', 'Destination', 'Poids', 'Prime'].forEach((h, i) => g.fillText(h, X[i], 92));
+        g.fillRect(24, 100, b.w - 48, 2);
+        g.font = '22px Georgia';
+        rows.forEach((r, i) => {
+          const y = 132 + i * 33;
+          g.fillStyle = r[5] ? '#8a1e14' : '#24160a';
+          g.fillText(r[0], X[0], y, 255); g.fillText(r[1], X[1], y, 260); g.fillText(r[2] + (r[5] ? ' (pénurie)' : ''), X[2], y, 225);
+          g.fillText(r[3], X[3], y, 100); g.font = 'bold 22px Georgia'; g.fillText(r[4], X[4], y, 100); g.font = '22px Georgia';
+        });
+        g.fillStyle = '#24160a';
+        if (!rows.length) { g.font = 'italic 24px Georgia'; g.fillText(b.page === 0 ? 'Aucune caisse en partance pour le moment.' : 'Rien de plus.', 28, 140); }
+        g.font = 'italic 19px Georgia';
+        g.fillText(b.page === 0
+          ? 'Prenez la caisse dans la halle, portez-la à votre navire. Payé à la réception de la ville de destination.'
+          : 'Les primes suivent la demande des villes (voir la Bourse). Une offre non prise est retirée au bout de 36 h.', 28, b.h - 22, b.w - 56);
+        b.tex.needsUpdate = true;
+        continue;
+      }
+      // ----- bourse des marchandises -----
+      if (!m) continue;
+      const buy = Object.keys(m.demand).sort((x, y) => m.demand[y] - m.demand[x]).slice(0, 13);
+      const rows = buy.map((gd) => {
+        const d = m.demand[gd], ref = m.ref[gd] ?? d;
+        const trend = d - ref > 0.05 ? '▲' : ref - d > 0.05 ? '▼' : '=';
+        return { gd, f: demandFactor(d).toFixed(2), trend, short: m.shortage[gd] !== undefined };
+      });
+      const key = rows.map((r) => r.gd + r.f + r.trend + r.short).join('|');
       if (key === b.last) continue;
       b.last = key;
-      const g = b.ctx;
-      g.fillStyle = '#d9c9a0'; g.fillRect(0, 0, 512, 296);
-      g.strokeStyle = 'rgba(60,40,20,0.6)'; g.lineWidth = 3; g.strokeRect(6, 6, 500, 284);
-      g.fillStyle = '#24160a'; g.textAlign = 'left';
-      g.font = 'bold 24px Georgia'; g.fillText(title, 18, 38, 476);
-      g.font = '17px Georgia';
-      lines.slice(0, 10).forEach((l, i) => g.fillText(l, 18, 70 + i * 23, 476));
+      paper(g, b.w, b.h);
+      g.font = 'bold 38px Georgia'; g.fillText(`Bourse des marchandises — ${city.name}`, 28, 52, b.w - 56);
+      g.font = 'bold 22px Georgia';
+      g.fillText('La ville achète (cours des primes)', 28, 92); g.fillText('La ville produit', 590, 92);
+      g.fillRect(24, 100, b.w - 48, 2);
+      g.font = '22px Georgia';
+      rows.forEach((r, i) => {
+        const y = 132 + i * 33;
+        g.fillStyle = r.short ? '#8a1e14' : '#24160a';
+        g.fillText(r.gd + (r.short ? ' — PÉNURIE' : ''), 28, y, 360);
+        g.textAlign = 'right'; g.fillText(`×${r.f}`, 470, y);
+        g.fillStyle = r.trend === '▲' ? '#2f5a24' : r.trend === '▼' ? '#8a1e14' : '#24160a';
+        g.fillText(r.trend, 520, y); g.textAlign = 'left';
+      });
+      g.fillStyle = '#24160a';
+      let y = 132;
+      for (const co of city.companies) {
+        g.font = 'bold 20px Georgia'; g.fillText(co.company, 590, y, 400); y += 26;
+        g.font = 'italic 19px Georgia'; g.fillText(co.produces.join(', '), 606, y, 384); y += 36;
+      }
+      g.font = 'italic 19px Georgia';
+      g.fillText('Livrer une marchandise fait baisser son cours ici ; il remonte avec le temps. ▲▼ : tendance.', 28, b.h - 22, b.w - 56);
       b.tex.needsUpdate = true;
     }
   }
+}
+
+/** Fond de tableau d'affichage (papier punaisé). */
+function paper(g: CanvasRenderingContext2D, w: number, h: number) {
+  g.fillStyle = '#d9c9a0'; g.fillRect(0, 0, w, h);
+  g.strokeStyle = 'rgba(60,40,20,0.6)'; g.lineWidth = w > 600 ? 5 : 3; g.strokeRect(6, 6, w - 12, h - 12);
+  g.fillStyle = '#24160a'; g.textAlign = 'left';
 }
 
 function makeShovel(): THREE.Object3D {

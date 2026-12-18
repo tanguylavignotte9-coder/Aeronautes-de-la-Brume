@@ -1,4 +1,5 @@
 import type { WeatherState } from './weather';
+import type { CityMarket } from './market';
 import type { Vec3 } from '../math';
 
 /**
@@ -57,7 +58,7 @@ export interface ShipState {
   steamFlow: number;
   airspeed: number;
   /** Données d'IA (vaisseaux PNJ). */
-  ai?: { state: 'docked' | 'flying'; targetCity: string; targetPier: number; waitUntil: number; path: Vec3[]; speed: number };
+  ai?: { state: 'docked' | 'flying'; targetCity: string; targetPier: number; waitUntil: number; path: Vec3[]; speed: number; cargo?: string };
 }
 
 export type CrateLoc =
@@ -78,6 +79,8 @@ export interface CrateState {
   mass: number;
   loc: CrateLoc;
   deliveredAt: number | null;
+  /** Heure de jeu de publication de l'offre (les offres non prises expirent). */
+  postedAt: number;
 }
 
 export type Held =
@@ -151,4 +154,6 @@ export interface WorldState {
   npcs: NpcState[];
   events: GameEvent[];
   nextId: number;
+  /** Marché de chaque ville (demande par marchandise). */
+  market: Record<string, CityMarket>;
 }

@@ -37,7 +37,7 @@ class Batch {
   }
 }
 
-export interface CityBoard { cityId: string; stall: number; ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture; last: string }
+export interface CityBoard { cityId: string; kind: 'offers' | 'reception' | 'market'; page: number; ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture; w: number; h: number; last: string }
 
 /** Géométrie statique des villes (style industriel, cuivre et brique) et des ruines. */
 export class CityView {
@@ -47,7 +47,7 @@ export class CityView {
   lampPositions: THREE.Vector3[] = [];
   /** Objets interactifs, par identifiant de focus. */
   interactables = new Map<string, THREE.Object3D>();
-  /** Tableaux des comptoirs (stall = -1 : réception). */
+  /** Tableaux de la halle : affrètements (2 pages), réception, bourse des marchandises. */
   boards: CityBoard[] = [];
   private clocks: { hour: THREE.Object3D; minute: THREE.Object3D }[] = [];
   private houseMats: THREE.MeshStandardMaterial[];
@@ -1026,7 +1026,7 @@ export class CityView {
     B.add(M.rustIron, pbox(0.15, 0.35, -8.4, 8.4, colH + 0.7, colH + 2.5));
 
     // comptoirs
-    const counter = (l: number, label: string, hint: string, stall: number) => {
+    const counter = (l: number, label: string, hint: string, kind: CityBoard['kind'], page = 0) => {
       B.add(M.darkWood, pbox(2.1, 3.1, l - 4, l + 4, 0, 1.0));
       B.add(M.brass, pbox(2.05, 3.15, l - 4.05, l + 4.05, 1.0, 1.1, 1));
       B.add(M.darkWood, pbox(0.9, 1.1, l - 5, l + 5, 0, 4));
@@ -1037,12 +1037,13 @@ export class CityView {
       this.cg.add(sg);
       B.add(M.blackIron, pbox(1.0, 1.1, l - 3.3, l - 3.1, 4.2, 6.6, 1), pbox(1.0, 1.1, l + 3.1, l + 3.3, 4.2, 6.6, 1));
       // tableau des offres
-      const tc = textCanvas(512, 296);
+      const big = kind !== 'reception';
+      const tc = textCanvas(big ? 1024 : 512, big ? 592 : 296);
       const board = new THREE.Mesh(new THREE.PlaneGeometry(4.2, 2.43), new THREE.MeshStandardMaterial({ map: tc.texture, roughness: 0.9 }));
       board.position.copy(pt(1.17, l, 2.45)); board.rotation.y = P.yaw + Math.PI;
       this.cg.add(board);
       B.add(M.brass, pbox(1.1, 1.13, l - 2.2, l + 2.2, 1.18, 3.72, 1));
-      this.boards.push({ cityId: c.id, stall, ctx: tc.ctx, tex: tc.texture, last: '' });
+      this.boards.push({ cityId: c.id, kind, page, ctx: tc.ctx, tex: tc.texture, w: big ? 1024 : 512, h: big ? 592 : 296, last: '' });
       // suspension
       const lamp = pt(4.8, l, 5.2);
       B.add(M.blackIron, placed(new THREE.CylinderGeometry(0.02, 0.02, 2.2, 4), lamp.x, y + 6.4, lamp.z));
@@ -1050,8 +1051,10 @@ export class CityView {
       B.add(this.bulbs, placed(new THREE.SphereGeometry(0.16, 8, 6), lamp.x, y + 5.05, lamp.z));
       this.lampPositions.push(lamp.setY(y + 5));
     };
-    H.stalls.forEach((s, k) => counter(lat(s.counter), s.company, s.trade, k));
-    counter(lat(H.reception), 'RÉCEPTION', 'Livraisons — paiement comptant', -1);
+    counter(lat(H.office[0]), 'BUREAU DES AFFRÈTEMENTS', `Toutes les sociétés de ${c.name}`, 'offers', 0);
+    counter(lat(H.office[1]), 'AFFRÈTEMENTS (SUITE)', 'Caisses en partance dans la halle', 'offers', 1);
+    counter(lat(H.reception), 'RÉCEPTION', 'Livraisons — paiement comptant', 'reception');
+    counter(lat(H.market), 'BOURSE DES MARCHANDISES', 'Ce que la ville achète', 'market');
 
     // marquage des emplacements de caisses
     const paint: THREE.BufferGeometry[] = [];

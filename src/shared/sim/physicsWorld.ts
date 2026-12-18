@@ -81,7 +81,7 @@ export class PhysicsWorld {
       }
       // halle aux marchandises : comptoirs, panneaux, colonnes
       const lat = (v: Vec3) => (v.x - P.root.x) * rightOf(P.yaw).x + (v.z - P.root.z) * rightOf(P.yaw).z;
-      for (const st of [...c.hub.stalls.map((x) => x.counter), c.hub.reception]) {
+      for (const st of [...c.hub.office, c.hub.reception, c.hub.market]) {
         const l = lat(st);
         this.portBox(c, 2.1, 3.1, l - 4, l + 4, y, y + 1.1);
         this.portBox(c, 0.9, 1.1, l - 5, l + 5, y, y + 4);
