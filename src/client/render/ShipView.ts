@@ -42,6 +42,9 @@ export class ShipView {
   private furnaceDoor = new THREE.Group();
   private chestLid = new THREE.Group();
   private envelope: THREE.Mesh;
+  /** Matériau propre à ce navire : le givre le blanchit. */
+  private envMat!: THREE.MeshStandardMaterial;
+  private envBase?: THREE.Color;
   private headingCard: THREE.Object3D;
   private pennant!: THREE.Mesh;
   private pennantYaw = 0;
@@ -220,7 +223,8 @@ export class ShipView {
     /* ---------------- ballon, brûleurs ---------------- */
     const env = new THREE.SphereGeometry(1, 40, 20);
     env.scale(SHIP.envelope.radius, SHIP.envelope.radius * 0.95, SHIP.envelope.halfLength);
-    this.envelope = mesh(env, M.envelope);
+    this.envMat = (M.envelope as THREE.MeshStandardMaterial).clone();
+    this.envelope = mesh(env, this.envMat);
     this.envelope.position.set(0, SHIP.envelope.y, SHIP.envelope.z);
     g.add(this.envelope);
     for (const sx of [-1, 1]) {
@@ -534,6 +538,13 @@ export class ShipView {
     const c = s.controls;
     for (const p of this.props) p.rotation.z += s.engine.rpm * dtReal * 18;
     this.rudder.rotation.y = -c.rudder * 0.5;
+    // givre du plafond nuageux : l'enveloppe se couvre d'une croûte blanc-bleuté
+    {
+      this.envBase ??= this.envMat.color.clone();
+      const ice = Math.min(1, (s.balloon.ice ?? 0) / 300);
+      this.envMat.color.copy(this.envBase).lerp(new THREE.Color(0xe4eef6), ice * 0.8);
+      this.envMat.roughness = 0.9 - ice * 0.5;
+    }
     this.piston.children.forEach((r, i) => (r.position.y = Math.sin(s.engine.crank + i * Math.PI) * 0.15));
     for (const a of this.controlAnim) {
       const o = a.obj, d = a.def;

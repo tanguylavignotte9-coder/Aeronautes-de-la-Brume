@@ -46,8 +46,8 @@ export interface ShipState {
   boiler: { water: number; temp: number; pressure: number; damage: number; safetyOpen: boolean; reserve: number; reserveP: number };
   engine: { rpm: number; crank: number };
   /** Ballon à air chaud : température intérieure (°C), réserve de gaz des brûleurs (kg), usure de l'enveloppe. */
-  /** wet : eau de pluie retenue par l'enveloppe (kg). */
-  balloon: { temp: number; fuel: number; damage: number; heatKW: number; wet: number };
+  /** wet : eau de pluie retenue par l'enveloppe (kg) ; ice : givre pris dans le plafond nuageux (kg). */
+  balloon: { temp: number; fuel: number; damage: number; heatKW: number; wet: number; ice: number };
   /** Électricité de bord (accumulateurs 0..1) produite par l'alternateur à vapeur. */
   electric: { charge: number; gen: number; drain: number; lit: boolean };
   tanks: { coal: number; water: number; ballast: number };
@@ -60,7 +60,7 @@ export interface ShipState {
   steamFlow: number;
   airspeed: number;
   /** Données d'IA (vaisseaux PNJ). */
-  ai?: { state: 'docked' | 'flying'; targetCity: string; targetPier: number; waitUntil: number; path: Vec3[]; speed: number; cargo?: string };
+  ai?: { state: 'docked' | 'flying'; targetCity: string; targetPier: number; waitUntil: number; path: (Vec3 & { pass?: boolean })[]; speed: number; cargo?: string; total?: number };
 }
 
 export type CrateLoc =

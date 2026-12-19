@@ -2,6 +2,7 @@ import { Rng } from '../rng';
 import type { GoodCat } from './market';
 import { type AABB, type Vec3, forwardOf, rightOf, yawFromDir, vadd, vscale, v3 } from '../math';
 import { WORLD_SEED } from '../constants';
+import { type Terrain, buildTerrain, terrainHeight } from './terrain';
 
 /**
  * Monde statique, généré de façon déterministe à partir d'une graine :
@@ -21,7 +22,9 @@ const KIND_DIMS: Partial<Record<HouseKind, { w: number; d: number; h: number; ov
 };
 
 export interface HouseDef { x: number; z: number; w: number; d: number; h: number; kind: HouseKind; door: Vec3; doorYaw: number; seed: number }
-export interface TowerDef { x: number; z: number; w: number; d: number; top: number; bottom: number; seed: number; ruined: boolean }
+export interface TowerDef { x: number; z: number; w: number; d: number; top: number; bottom: number; seed: number; ruined: boolean; colossus?: boolean; tier?: number }
+/** Passerelle effondrée ou câble tendu entre deux colosses (obstacle de vol). */
+export interface SpanDef { a: Vec3; b: Vec3; w: number; h: number; kind: 'bridge' | 'cable'; sag: number }
 export interface PierDef {
   root: Vec3;          // point d'ancrage au bord du quai (niveau du pont)
   dir: Vec3;           // direction vers l'extérieur
@@ -101,6 +104,8 @@ export interface WorldDef {
   seed: number;
   cities: CityDef[];
   ruins: TowerDef[];
+  spans: SpanDef[];
+  terrain: Terrain;
   /** Boîtes solides (pour les collisions des dirigeables). */
   obstacles: AABB[];
   /** Index spatial des obstacles (cases de GRID_SIZE m) : clé "i,j" -> indices dans obstacles. */
@@ -287,25 +292,90 @@ export function generateWorld(seed = WORLD_SEED): WorldDef {
   const rng = new Rng(seed);
   const cities: CityDef[] = CITY_SPECS.map((s) => generateCity(rng, s));
   const ruins: TowerDef[] = [];
-  const free = (x: number, z: number, w: number) =>
-    !cities.some((c) => Math.hypot(c.center.x - x, c.center.z - z) < c.half + PORT_DEPTH + PIER_LENGTH + 120 + w);
+  const reach = (c: CityDef) => c.half + PORT_DEPTH + PIER_LENGTH;
+  const terrain = buildTerrain(seed, cities.map((c) => ({ id: c.id, x: c.center.x, z: c.center.z, y: c.center.y, r: reach(c) })));
+  const ground = (x: number, z: number) => terrainHeight(terrain, x, z);
+  const free = (x: number, z: number, w: number, margin = 120) =>
+    !cities.some((c) => Math.hypot(c.center.x - x, c.center.z - z) < reach(c) + margin + w);
+  /** Distance à la vallée-couloir la plus proche (les colosses s'en tiennent à l'écart). */
+  const routeDist = (x: number, z: number) => {
+    let d = Infinity;
+    for (const r of terrain.routes) for (let k = 0; k + 1 < r.pts.length; k++) {
+      const p = r.pts[k], q = r.pts[k + 1];
+      const dx = q.x - p.x, dz = q.z - p.z, l2 = dx * dx + dz * dz || 1;
+      const t = Math.min(1, Math.max(0, ((x - p.x) * dx + (z - p.z) * dz) / l2));
+      d = Math.min(d, Math.hypot(x - p.x - dx * t, z - p.z - dz * t));
+    }
+    return d;
+  };
+  const overlaps = (x: number, z: number, w: number, d: number, gap = 4) =>
+    ruins.some((r) => Math.abs(r.x - x) < (r.w + w) / 2 + gap && Math.abs(r.z - z) < (r.d + d) / 2 + gap);
   // anciens quartiers : amas de gratte-ciel noyés, plus quelques tours isolées
   const clusters: { x: number; z: number; r: number; n: number; tall: number }[] = [];
-  for (let k = 0; k < 34; k++) clusters.push({ x: rng.range(-WORLD_HALF + 600, WORLD_HALF - 600), z: rng.range(-WORLD_HALF + 600, WORLD_HALF - 600), r: rng.range(250, 700), n: rng.int(25, 60), tall: rng.range(0.2, 0.55) });
+  for (let k = 0; k < 34; k++) clusters.push({ x: rng.range(-WORLD_HALF + 600, WORLD_HALF - 600), z: rng.range(-WORLD_HALF + 600, WORLD_HALF - 600), r: rng.range(250, 700), n: rng.int(25, 60), tall: rng.range(0.25, 0.6) });
   // autour de chaque ville aussi (la ville est le dernier gratte-ciel debout de son quartier)
-  for (const c of cities) clusters.push({ x: c.center.x, z: c.center.z, r: 520, n: 30, tall: 0.35 });
+  for (const c of cities) clusters.push({ x: c.center.x, z: c.center.z, r: 520, n: 30, tall: 0.4 });
   const place = (x: number, z: number, tall: number) => {
     const w = rng.range(14, 34), d = rng.range(14, 34);
     if (!free(x, z, Math.max(w, d))) return;
-    if (ruins.some((r) => Math.abs(r.x - x) < (r.w + w) / 2 + 4 && Math.abs(r.z - z) < (r.d + d) / 2 + 4)) return;
+    if (overlaps(x, z, w, d)) return;
     const high = rng.chance(tall);
-    ruins.push({ x, z, w, d, top: high ? rng.range(15, 85) : rng.range(-30, 12), bottom: -260, seed: rng.int(0, 1e9), ruined: true });
+    let top = high ? rng.range(20, 120) * (rng.chance(0.2) ? 1.4 : 1) : rng.range(-30, 12);
+    // les couloirs restent praticables à l'altitude de croisière (130 m)
+    if (top > 95 && routeDist(x, z) < 160) top = rng.range(20, 95);
+    const g = ground(x, z);
+    if (g > top - 8) return; // englouti par la montagne
+    ruins.push({ x, z, w, d, top, bottom: Math.max(-260, g - 10), seed: rng.int(0, 1e9), ruined: true });
   };
   for (const cl of clusters) for (let i = 0; i < cl.n; i++) {
     const a = rng.range(0, Math.PI * 2), rr = cl.r * Math.sqrt(rng.next());
     place(cl.x + Math.cos(a) * rr, cl.z + Math.sin(a) * rr, cl.tall);
   }
   for (let i = 0; i < 400; i++) place(rng.range(-WORLD_HALF, WORLD_HALF), rng.range(-WORLD_HALF, WORLD_HALF), 0.3);
+
+  // cités mortes : colosses de l'ancien monde, 150 à 360 m, reliés de passerelles et de câbles
+  const spans: SpanDef[] = [];
+  const colossi: TowerDef[][] = [];
+  for (let k = 0, tries = 0; k < 9 && tries < 400; tries++) {
+    const cx = rng.range(-WORLD_HALF + 1200, WORLD_HALF - 1200), cz = rng.range(-WORLD_HALF + 1200, WORLD_HALF - 1200);
+    if (!free(cx, cz, 0, 900) || routeDist(cx, cz) < 650 || ground(cx, cz) > 60) continue;
+    k++;
+    const n = rng.int(5, 10);
+    for (let i = 0, t2 = 0; i < n && t2 < 60; t2++) {
+      const a = rng.range(0, Math.PI * 2), rr = rng.range(0, 380);
+      const x = cx + Math.cos(a) * rr, z = cz + Math.sin(a) * rr;
+      const w = rng.range(38, 64), d = rng.range(38, 64);
+      const g = ground(x, z);
+      if (routeDist(x, z) < 330 || g > 40 || overlaps(x, z, w + 20, d + 20, 10)) continue;
+      i++;
+      const top = rng.range(150, 360), sd = rng.int(0, 1e9);
+      // trois gradins de plus en plus étroits, coiffés d'une flèche
+      const tiers: TowerDef[] = [];
+      const cuts = [g - 10, top * rng.range(0.45, 0.6), top * rng.range(0.75, 0.88), top];
+      for (let t = 0; t < 3; t++) {
+        const k2 = 1 - t * 0.22;
+        tiers.push({ x, z, w: w * k2, d: d * k2, bottom: Math.max(-260, cuts[t]), top: cuts[t + 1], seed: sd + t, ruined: true, colossus: true, tier: t });
+      }
+      ruins.push(...tiers);
+      colossi.push(tiers);
+    }
+  }
+  // passerelles et câbles entre voisins
+  for (let i = 0; i < colossi.length; i++) for (let j = i + 1; j < colossi.length; j++) {
+    const A = colossi[i][0], B = colossi[j][0];
+    const dist = Math.hypot(A.x - B.x, A.z - B.z);
+    if (dist < 60 || dist > 190) continue;
+    const topA = colossi[i][2].top, topB = colossi[j][2].top;
+    const hiMax = Math.min(colossi[i][0].top, colossi[j][0].top) - 6;
+    if (rng.chance(0.65) && hiMax > 50) {
+      const y = rng.range(40, hiMax);
+      spans.push({ a: v3(A.x, y, A.z), b: v3(B.x, y + rng.range(-6, 6), B.z), w: rng.range(6, 10), h: rng.range(3, 6), kind: 'bridge', sag: 0 });
+    }
+    if (rng.chance(0.7)) {
+      const y = Math.min(topA, topB) - rng.range(5, 40);
+      spans.push({ a: v3(A.x, y, A.z), b: v3(B.x, y, B.z), w: 0.8, h: 0.8, kind: 'cable', sag: dist * rng.range(0.08, 0.18) });
+    }
+  }
   // la tour d'ancrage des Haubans : une ruine haute à côté de la ville
   for (const c of cities) {
     const spec = CITY_SPECS.find((s) => s.id === c.id)!;
@@ -324,7 +394,8 @@ export function generateWorld(seed = WORLD_SEED): WorldDef {
   const obstacles: AABB[] = [];
   /** Les ruines déchiquetées dépassent un peu de leur sommet. */
   const towerBox = (t: TowerDef, over = 0): AABB => ({ min: v3(t.x - t.w / 2, t.bottom, t.z - t.d / 2), max: v3(t.x + t.w / 2, t.top + over, t.z + t.d / 2) });
-  for (const r of ruins) if (r.top > -20) obstacles.push(towerBox(r, 6));
+  for (const r of ruins) if (r.top > -20) obstacles.push(towerBox(r, r.colossus ? (r.tier === 2 ? 18 : 3) : 6));
+  for (const sp of spans) for (const p of spanPoints(sp, 8)) obstacles.push({ min: v3(p.x - sp.w / 2 - 1, p.y - sp.h / 2 - 1, p.z - sp.w / 2 - 1), max: v3(p.x + sp.w / 2 + 1, p.y + sp.h / 2 + 1, p.z + sp.w / 2 + 1) });
   for (const c of cities) {
     // plateforme et sa charpente en encorbellement (on ne passe pas dessous)
     obstacles.push({ min: v3(c.center.x - c.half, c.center.y - 40, c.center.z - c.half), max: v3(c.center.x + c.half, c.center.y, c.center.z + c.half) });
@@ -348,10 +419,22 @@ export function generateWorld(seed = WORLD_SEED): WorldDef {
     for (let i = Math.floor(o.min.x / GRID_SIZE); i <= Math.floor(o.max.x / GRID_SIZE); i++)
       for (let j = Math.floor(o.min.z / GRID_SIZE); j <= Math.floor(o.max.z / GRID_SIZE); j++) (grid[`${i},${j}`] ??= []).push(k);
   });
-  return { seed, cities, ruins, obstacles, grid };
+  return { seed, cities, ruins, spans, terrain, obstacles, grid };
 }
 
 /** Boîte englobante d'un rectangle (along 0..depth vers l'extérieur, ±half latéral). */
+/** Points le long d'une passerelle ou d'un câble (chaînette approchée par une parabole). */
+export function spanPoints(sp: SpanDef, step: number): Vec3[] {
+  const L = Math.hypot(sp.b.x - sp.a.x, sp.b.z - sp.a.z);
+  const n = Math.max(2, Math.ceil(L / step));
+  const out: Vec3[] = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    out.push(v3(sp.a.x + (sp.b.x - sp.a.x) * t, sp.a.y + (sp.b.y - sp.a.y) * t - sp.sag * 4 * t * (1 - t), sp.a.z + (sp.b.z - sp.a.z) * t));
+  }
+  return out;
+}
+
 export function rectAABB(root: Vec3, yaw: number, a0: number, a1: number, half: number, y0: number, y1: number): AABB {
   const f = forwardOf(yaw), r = rightOf(yaw);
   const xs: number[] = [], zs: number[] = [];

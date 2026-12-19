@@ -1,4 +1,5 @@
 import { windAt, turbulenceAt } from './weather';
+import { valleyPath, valleyLength } from './terrain';
 import { marketDeliver } from './economy';
 import { DT } from '../constants';
 import { type Vec3, v3, vadd, vscale, yawFromDir, forwardOf, wrapAngle, clamp, rightOf } from '../math';
@@ -175,7 +176,7 @@ function freePier(world: WorldState, c: CityDef, self?: ShipState): number {
 /** Destination tirée au sort, les villes proches plus souvent que les lointaines. */
 export function pickDestination(def: WorldDef, from: CityDef, rng: Rng): CityDef {
   const opts = def.cities.filter((c) => c !== from);
-  const w = opts.map((c) => 1 / Math.max(1500, Math.hypot(c.center.x - from.center.x, c.center.z - from.center.z)));
+  const w = opts.map((c) => 1 / Math.max(1500, valleyLength(def.terrain, from.id, c.id)) ** 1.5);
   let r = rng.next() * w.reduce((a, b) => a + b, 0);
   for (let i = 0; i < opts.length; i++) { r -= w[i]; if (r <= 0) return opts[i]; }
   return opts[opts.length - 1];
@@ -213,13 +214,20 @@ export function stepAiShip(s: ShipState, world: WorldState, def: WorldDef, rng: 
     ai.targetPier = pi;
     const outward = vadd(s.pos, vscale(from.dir, 70));
     const approach = vadd(to.berth.pos, vscale(to.dir, 90));
+    // on suit les vallées entre les montagnes, sous le plafond nuageux
+    const valley = (valleyPath(def.terrain, here.id, dest.id) ?? []).filter((p) =>
+      Math.hypot(p.x - here.center.x, p.z - here.center.z) > here.half + 260 && Math.hypot(p.x - dest.center.x, p.z - dest.center.z) > dest.half + 260);
+    const climb = valley.length ? Math.max(valley[0].y, s.pos.y + 20) : CRUISE_ALT;
+    const arrive = valley.length ? Math.max(valley[valley.length - 1].y, to.berth.pos.y + 20) : CRUISE_ALT;
     ai.path = [
       { ...outward, y: s.pos.y + 10 },
-      { ...outward, y: CRUISE_ALT },
-      { ...approach, y: CRUISE_ALT },
+      { ...outward, y: climb },
+      ...valley.map((p) => ({ ...p, pass: true })),
+      { ...approach, y: arrive },
       { ...approach, y: to.berth.pos.y + 2 },
       { ...to.berth.pos },
     ];
+    ai.total = ai.path.length;
     ai.targetCity = dest.id;
     // le marchand emporte ce que la ville d'arrivée réclame le plus parmi les produits d'ici
     const dm = world.market?.[dest.id]?.demand ?? {};
@@ -236,8 +244,8 @@ export function stepAiShip(s: ShipState, world: WorldState, def: WorldDef, rng: 
   const dh = Math.hypot(dx, dz);
   const last = ai.path.length === 1;
   const desiredYaw = dh > 3 ? yawFromDir(v3(dx, 0, dz)) : s.yaw;
-  const firstLeg = ai.path.length === 5;
-  const close = dh < 60;
+  const firstLeg = ai.path.length === (ai.total ?? 5);
+  const close = dh < 60 && !target.pass;
   const err = wrapAngle(desiredYaw - s.yaw);
   // à l'appareillage on recule, à l'accostage on s'aligne sur le ponton
   if (!firstLeg) {
@@ -266,7 +274,7 @@ export function stepAiShip(s: ShipState, world: WorldState, def: WorldDef, rng: 
   s.engine.rpm += ((firstLeg ? -0.4 : ai.speed / 14) - s.engine.rpm) * DT;
   s.airspeed = ai.speed;
   s.roll += (clamp(-s.yawRate * 1.5, -0.08, 0.08) - s.roll) * DT;
-  const reached = dh < (last ? 0.6 : 8) && Math.abs(dy) < (last ? 0.6 : 4);
+  const reached = target.pass ? dh < 45 : dh < (last ? 0.6 : 8) && Math.abs(dy) < (last ? 0.6 : 4);
   if (reached) {
     ai.path.shift();
     if (!ai.path.length) {

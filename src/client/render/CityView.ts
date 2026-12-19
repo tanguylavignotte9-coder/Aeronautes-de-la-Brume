@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import type { WorldDef, CityDef, TowerDef, HouseDef } from '../../shared/sim/worldGen';
-import { PIER_GANGWAY } from '../../shared/sim/worldGen';
+import type { WorldDef, CityDef, TowerDef, HouseDef, SpanDef } from '../../shared/sim/worldGen';
+import { PIER_GANGWAY, spanPoints } from '../../shared/sim/worldGen';
 import { addFacilityCabinet } from './FacilityBoard';
 import { rightOf, forwardOf } from '../../shared/math';
 import { mats } from './materials';
@@ -89,19 +89,31 @@ export class CityView {
     this.noShadow = new Set<THREE.Material>([M.brass, M.blackIron, this.bulbs, this.paint, M.glass]);
 
     const ruinMat = new THREE.MeshStandardMaterial({ map: facadeTextures(200, '#3f3d38', 0).map, roughness: 1 });
+    // colosses : béton clair taché de suie, bandeaux de fenêtres béantes
+    const colMat = new THREE.MeshStandardMaterial({ map: facadeTextures(207, '#8c8679', 0).map, color: 0xdad2c4, roughness: 1 });
+    const spanMat = new THREE.MeshStandardMaterial({ color: 0x4a3a30, roughness: 0.8, metalness: 0.4 });
     // ruines regroupées par tuiles de 2 km (masquées au-delà de la brume)
-    const tiles = new Map<string, { geos: THREE.BufferGeometry[]; x: number; z: number }>();
+    type Tile = { geos: THREE.BufferGeometry[]; cgeos: THREE.BufferGeometry[]; sgeos: THREE.BufferGeometry[]; x: number; z: number };
+    const tiles = new Map<string, Tile>();
+    const tileAt = (x: number, z: number) => {
+      const k = `${Math.floor(x / 2000)},${Math.floor(z / 2000)}`;
+      let t = tiles.get(k);
+      if (!t) tiles.set(k, (t = { geos: [], cgeos: [], sgeos: [], x: (Math.floor(x / 2000) + 0.5) * 2000, z: (Math.floor(z / 2000) + 0.5) * 2000 }));
+      return t;
+    };
     for (const r of def.ruins) {
       if (r.top < -12) continue; // sous le fond opaque de la brume
-      const k = `${Math.floor(r.x / 2000)},${Math.floor(r.z / 2000)}`;
-      let t = tiles.get(k);
-      if (!t) tiles.set(k, (t = { geos: [], x: (Math.floor(r.x / 2000) + 0.5) * 2000, z: (Math.floor(r.z / 2000) + 0.5) * 2000 }));
-      t.geos.push(...ruinGeosOf(r));
+      const t = tileAt(r.x, r.z);
+      (r.colossus ? t.cgeos : t.geos).push(...ruinGeosOf(r));
     }
+    for (const sp of def.spans) tileAt((sp.a.x + sp.b.x) / 2, (sp.a.z + sp.b.z) / 2).sgeos.push(...spanGeosOf(sp));
     for (const t of tiles.values()) {
-      const m = mesh(merge(t.geos), ruinMat, false);
-      this.group.add(m);
-      this.ruinTiles.push({ mesh: m, x: t.x, z: t.z });
+      for (const [geos, m] of [[t.geos, ruinMat], [t.cgeos, colMat], [t.sgeos, spanMat]] as const) {
+        if (!geos.length) continue;
+        const me = mesh(merge(geos), m, false);
+        this.group.add(me);
+        this.ruinTiles.push({ mesh: me, x: t.x, z: t.z });
+      }
     }
 
     const glow = new THREE.SpriteMaterial({ map: smokeSprite(), color: 0xffc070, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, sizeAttenuation: false, transparent: true });
@@ -1084,9 +1096,9 @@ export class CityView {
       c.minute.rotation.z = -(min / 60) * Math.PI * 2;
     }
     // au-delà de la brume, rien n'est visible : on ne dessine pas
-    const VIS = 3300;
+    const VIS = 4200;
     for (const g of this.cityGroups) g.group.visible = Math.hypot(g.x - cam.x, g.z - cam.z) < VIS + g.r;
-    for (const r of this.ruinTiles) r.mesh.visible = Math.hypot(r.x - cam.x, r.z - cam.z) < VIS + 1450;
+    for (const r of this.ruinTiles) r.mesh.visible = Math.hypot(r.x - cam.x, r.z - cam.z) < 7600;
     for (const s of this.spinners) if (s.group.visible) s.obj.rotation.z = t * s.speed;
     // phares : n éclats puis une pause ; leur lueur perce la brume
     const tmp = new THREE.Vector3();
@@ -1147,13 +1159,51 @@ function ruinGeosOf(t: TowerDef): THREE.BufferGeometry[] {
       g.rotateZ(rng.range(-0.5, 0.5)); g.rotateX(rng.range(-0.4, 0.4));
       out.push(placed(g, x, t.top + 1.2, z));
     }
-    if (rng.chance(0.25)) {
+    if (t.colossus && t.tier === 2) {
+      // flèche d'antenne de l'ancien monde, haubanée
+      out.push(placed(new THREE.CylinderGeometry(0.35, 1.6, 17, 6), t.x, t.top + 8.5, t.z));
+      for (let k = 0; k < 3; k++) out.push(placed(worldBox(4 - k, 0.25, 0.25, 1), t.x, t.top + 4 + k * 4, t.z, k));
+    } else if (rng.chance(0.25)) {
       const x = t.x + rng.range(-t.w / 4, t.w / 4), z = t.z + rng.range(-t.d / 4, t.d / 4);
       out.push(placed(new THREE.CylinderGeometry(0.12, 0.3, 5.5, 5), x, t.top + 2.75, z));
       out.push(placed(worldBox(2.2, 0.12, 0.12, 1), x, t.top + 4.6, z, rng.range(0, 3)));
     }
     // dalle d'étage arrachée, plus sombre : la tour est creuse
     out.push(placed(worldBox(t.w + 0.3, 0.6, t.d + 0.3, 6), t.x, t.top - rng.range(4, 12), t.z));
+  }
+  return out;
+}
+
+/** Passerelle suspendue (tablier, garde-corps, trous) ou câble pendant entre deux colosses. */
+function spanGeosOf(sp: SpanDef): THREE.BufferGeometry[] {
+  const out: THREE.BufferGeometry[] = [];
+  const pts = spanPoints(sp, sp.kind === 'cable' ? 6 : 12);
+  const rng = new Rng(Math.round(sp.a.x * 3 + sp.b.z));
+  for (let i = 0; i + 1 < pts.length; i++) {
+    const p = pts[i], q = pts[i + 1];
+    const dx = q.x - p.x, dy = q.y - p.y, dz = q.z - p.z;
+    const L = Math.hypot(dx, dy, dz);
+    if (sp.kind === 'bridge' && rng.chance(0.12)) continue; // travée effondrée
+    const g = sp.kind === 'cable' ? new THREE.CylinderGeometry(0.22, 0.22, L, 5) : worldBox(sp.w, sp.h * 0.35, L, 6);
+    if (sp.kind === 'cable') g.rotateX(Math.PI / 2);
+    const m = new THREE.Matrix4().lookAt(new THREE.Vector3(0, 0, 0), new THREE.Vector3(dx, dy, dz), new THREE.Vector3(0, 1, 0));
+    g.applyMatrix4(m);
+    g.translate((p.x + q.x) / 2, (p.y + q.y) / 2, (p.z + q.z) / 2);
+    out.push(g);
+    if (sp.kind === 'bridge') {
+      // poutres latérales en treillis
+      for (const s of [-1, 1]) {
+        const b = worldBox(0.4, sp.h, L, 4);
+        b.translate(s * sp.w / 2, sp.h * 0.3, 0);
+        b.applyMatrix4(m); b.translate((p.x + q.x) / 2, (p.y + q.y) / 2, (p.z + q.z) / 2);
+        out.push(b);
+      }
+    } else if (rng.chance(0.3)) {
+      // débris et chaînes accrochés au câble
+      const ln = rng.range(3, 12);
+      out.push(placed(new THREE.CylinderGeometry(0.1, 0.1, ln, 4), p.x, p.y - ln / 2, p.z));
+      if (rng.chance(0.5)) out.push(placed(worldBox(rng.range(1, 3), rng.range(1, 2.5), rng.range(1, 3), 2), p.x, p.y - ln, p.z, rng.range(0, 3)));
+    }
   }
   return out;
 }

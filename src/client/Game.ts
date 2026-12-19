@@ -9,6 +9,8 @@ import type { WorldState } from '../shared/sim/state';
 import { windAt, rainAt, cloudAt, turbulenceAt, barometerReading } from '../shared/sim/weather';
 import { WeatherView } from './render/WeatherView';
 import { Environment } from './render/Environment';
+import { TerrainView } from './render/TerrainView';
+import { terrainHeight, CLOUD_BASE } from '../shared/sim/terrain';
 import { CityView } from './render/CityView';
 import { FacilityBoard } from './render/FacilityBoard';
 import { ShipView } from './render/ShipView';
@@ -33,7 +35,7 @@ const lerpAngle = (a: number, b: number, t: number) => {
 export class Game {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(72, 1, 0.05, 6000);
+  readonly camera = new THREE.PerspectiveCamera(72, 1, 0.05, 12000);
   readonly input: Input;
   readonly audio = new Audio();
   private env: Environment;
@@ -71,11 +73,12 @@ export class Game {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.35;
+    this.renderer.toneMappingExposure = 1.12;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.input = new Input(canvas);
     this.env = new Environment(this.scene);
     this.city = new CityView(conn.def);
+    this.scene.add(new TerrainView(conn.def.terrain).mesh);
     this.board = new FacilityBoard(conn.def);
     this.scene.add(this.board.group);
     this.scene.add(this.city.group, this.camera, this.particles.points, this.weather.group);
@@ -239,7 +242,7 @@ export class Game {
       }
       // au-delà de la brume : invisible, inutile de l'animer
       const cp = this.camera.position;
-      const far = s.id !== me.shipId && (s.pos.x - cp.x) ** 2 + (s.pos.z - cp.z) ** 2 > 3500 * 3500;
+      const far = s.id !== me.shipId && (s.pos.x - cp.x) ** 2 + (s.pos.z - cp.z) ** 2 > 5000 * 5000;
       v.group.visible = !far;
       if (far) continue;
       v.update(s, st, dt, this.shipPose(s, alpha), this.camera.position);
@@ -561,9 +564,35 @@ export class Game {
         b.beginPath(); b.moveTo(x0, y0); b.lineTo(x0, y0 + M0.s); b.stroke();
         b.beginPath(); b.moveTo(x1, y1); b.lineTo(x1 + M0.s, y1); b.stroke();
       }
-      // ruines émergées : écueils
+      // relief : estompage sépia, cimes au-dessus du plafond hachurées de sombre
+      {
+        const img = b.getImageData(M0.x, M0.y, M0.s, M0.s);
+        const px = img.data;
+        for (let j = 0; j < M0.s; j++) for (let i = 0; i < M0.s; i++) {
+          const wx = -EXT + ((i + 0.5) / M0.s) * 2 * EXT, wz = -EXT + ((j + 0.5) / M0.s) * 2 * EXT;
+          const hgt = terrainHeight(def.terrain, wx, wz);
+          if (hgt < 0) continue;
+          const slope = terrainHeight(def.terrain, wx - 40, wz - 40) - hgt;
+          const k = (j * M0.s + i) * 4;
+          let dark = 0.12 + Math.min(0.4, hgt / 900) + Math.max(-0.08, Math.min(0.12, slope / 120));
+          if (hgt > CLOUD_BASE) dark += ((i + j) % 4 < 2 ? 0.25 : 0.08);
+          px[k] *= 1 - dark; px[k + 1] *= 1 - dark * 1.1; px[k + 2] *= 1 - dark * 1.3;
+        }
+        b.putImageData(img, M0.x, M0.y);
+      }
+      // couloirs : vallées praticables sous le plafond
+      b.strokeStyle = 'rgba(40,70,110,0.55)'; b.lineWidth = 1.4; b.setLineDash([4, 3]);
+      for (const r of def.terrain.routes) {
+        b.beginPath();
+        r.pts.forEach((p, i) => { const [x, y] = toC(p.x, p.z); if (i) b.lineTo(x, y); else b.moveTo(x, y); });
+        b.stroke();
+      }
+      b.setLineDash([]);
+      // ruines émergées : écueils ; colosses : grands carrés noirs
       b.fillStyle = 'rgba(70,60,50,0.45)';
-      for (const r of def.ruins) if (r.top > 0) { const [x, y] = toC(r.x, r.z); b.fillRect(x - 0.8, y - 0.8, 1.6, 1.6); }
+      for (const r of def.ruins) if (r.top > 0 && !r.colossus) { const [x, y] = toC(r.x, r.z); b.fillRect(x - 0.8, y - 0.8, 1.6, 1.6); }
+      b.fillStyle = 'rgba(25,18,12,0.9)';
+      for (const r of def.ruins) if (r.colossus && r.tier === 0) { const [x, y] = toC(r.x, r.z); b.fillRect(x - 1.6, y - 1.6, 3.2, 3.2); }
       for (const c of def.cities) {
         const [x, y] = toC(c.center.x, c.center.z);
         b.fillStyle = '#7a3a1a'; b.beginPath(); b.arc(x, y, 5, 0, Math.PI * 2); b.fill();
@@ -584,7 +613,7 @@ export class Game {
       b.beginPath(); b.moveTo(lx + 40, 120); b.lineTo(lx + 32, 150); b.lineTo(lx + 40, 144); b.lineTo(lx + 48, 150); b.closePath(); b.fill();
       b.font = 'bold 14px Georgia'; b.fillText('N', lx + 35, 168);
       b.font = '9.5px Georgia';
-      ['Phares : compter', 'les éclats', 'entre deux nuits.', '', '▲ notre navire', '○ livraison', '· ruines émergées'].forEach((l, i) => b.fillText(l, lx, 200 + i * 14));
+      ['Phares : compter', 'les éclats', 'entre deux nuits.', '', '▲ notre navire', '○ livraison', '· ruines émergées', '■ colosses', '-- couloirs', '▨ cimes dans', '   les nuées', '', 'Plafond : 250 m.', 'Au-dessus : givre,', 'air rare, vent fort.'].forEach((l, i) => b.fillText(l, lx, 200 + i * 14));
       this.chartBase = c;
     }
     g.drawImage(this.chartBase, 0, 0);
@@ -617,7 +646,7 @@ export class Game {
       `Charbon ${Math.round(ship.tanks.coal)} kg · Eau ${Math.round(ship.tanks.water)} kg · Gaz ${Math.round(ship.balloon.fuel)} kg`,
       `Ballon ${Math.round(ship.balloon.temp)} °C, enveloppe ${Math.round((1 - ship.balloon.damage) * 100)} % · Accus ${Math.round(ship.electric.charge * 100)} %`,
       `Coque ${Math.round(ship.hull * 100)} % · Chaudière ${Math.round((1 - ship.boiler.damage) * 100)} %`,
-      `${barometerReading(st)}${ship.balloon.wet > 5 ? ` · enveloppe trempée ${Math.round(ship.balloon.wet)} kg` : ''}`,
+      `${barometerReading(st)}${ship.balloon.wet > 5 ? ` · enveloppe trempée ${Math.round(ship.balloon.wet)} kg` : ''}${(ship.balloon.ice ?? 0) > 5 ? ` · givre ${Math.round(ship.balloon.ice)} kg` : ''}`,
       'Cargaison :',
       ...(cargo.length ? cargo.map((c) => `  ${c.cargo} → ${this.conn.def.cities.find((x) => x.id === c.to)?.name} (${c.reward} c.)`) : ['  (vide)']),
       '',

@@ -3,6 +3,7 @@ import { clamp, forwardOf, rightOf, localToWorld, vdot, wrapAngle, type Vec3, v3
 import type { ShipState, WorldState, CrateState } from './state';
 import { SHIP, SHIP_HULL_SPHERES, SHIP_CARGO_SLOTS } from './shipLayout';
 import { type WorldDef, type PierDef, obstaclesNear } from './worldGen';
+import { CLOUD_BASE, CLOUD_TOP, THIN_AIR, terrainHeight, terrainNormal } from './terrain';
 import { windAt, rainAt, turbulenceAt, weatherTempOffset } from './weather';
 
 /**
@@ -55,7 +56,7 @@ export function saturationBar(tempC: number): number {
 }
 
 /** Densité de l'air (kg/m³) selon l'altitude. */
-export const airDensity = (y: number) => 1.225 * Math.exp(-(y - FOG_TOP) / 2500);
+export const airDensity = (y: number) => 1.225 * Math.exp(-(y - FOG_TOP) / 2500) * (y > THIN_AIR ? Math.exp(-(y - THIN_AIR) / 150) : 1);
 
 /** Température ambiante (°C) : cycle jour/nuit et gradient d'altitude. */
 export function ambientTemp(world: WorldState, pos: Vec3): number {
@@ -92,7 +93,7 @@ export function newShip(id: string, name: string, pos: Vec3, yaw: number, isAI: 
     fire: { coal: 6, temp: 520, lit: true },
     boiler: { water: 300, temp: 170, pressure: saturationBar(170) - 1, damage: 0, safetyOpen: false, reserve: RESERVE.kgPerBar * RESERVE.set, reserveP: RESERVE.set },
     engine: { rpm: 0, crank: 0 },
-    balloon: { temp: 80, fuel: 220, damage: 0, heatKW: 0, wet: 0 },
+    balloon: { temp: 80, fuel: 220, damage: 0, heatKW: 0, wet: 0, ice: 0 },
     electric: { charge: 0.75, gen: 0, drain: 0, lit: true },
     tanks: { coal: 320, water: 700, ballast: 900 },
     hull: 1,
@@ -103,7 +104,7 @@ export function newShip(id: string, name: string, pos: Vec3, yaw: number, isAI: 
 }
 
 export function shipMass(s: ShipState, crates: Record<string, CrateState>, extra = 0): number {
-  let m = SHIP.dryMass + s.tanks.coal + s.tanks.water + s.tanks.ballast + s.boiler.water + s.fire.coal + s.balloon.fuel + (s.balloon.wet ?? 0) + extra;
+  let m = SHIP.dryMass + s.tanks.coal + s.tanks.water + s.tanks.ballast + s.boiler.water + s.fire.coal + s.balloon.fuel + (s.balloon.wet ?? 0) + (s.balloon.ice ?? 0) + extra;
   for (const id of s.cargoSlots) if (id && crates[id]) m += crates[id].mass;
   return m;
 }
@@ -213,6 +214,14 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
   const wetMax = 250 * rain;
   if (bl.wet < wetMax) bl.wet = Math.min(wetMax, bl.wet + 5 * rain * dt);
   else bl.wet = Math.max(wetMax, bl.wet - (1.2 + Math.max(0, bl.temp - 40) * 0.04) * dt);
+  // givre : dans le plafond nuageux, l'enveloppe et le gréement se chargent de glace
+  {
+    const y = s.pos.y;
+    const inCloud = y > CLOUD_BASE - 15 && y < CLOUD_TOP + 25;
+    if (inCloud) bl.ice = Math.min(600, (bl.ice ?? 0) + (1.6 + Math.max(0, y - CLOUD_BASE) * 0.02) * dt);
+    else if (y > CLOUD_TOP) bl.ice = Math.min(600, (bl.ice ?? 0) + 0.4 * dt);
+    else bl.ice = Math.max(0, (bl.ice ?? 0) - (0.5 + Math.max(0, ta) * 0.12 + Math.max(0, bl.temp - 60) * 0.02) * dt);
+  }
   const wind = windAt(ctx.world, s.pos);
   const windSpd = Math.hypot(wind.x, wind.z);
   const lossBalloon = (BALLOON.loss * (1 + bl.damage) * (1 + windSpd * 0.02) + BALLOON.ventLoss * vent + rain * 10) * (bl.temp - ta);
@@ -332,6 +341,23 @@ function collideShip(s: ShipState, ctx: ShipStepCtx) {
         }
         s.yawRate *= 0.7;
       }
+    }
+  }
+  // relief : flancs de montagne et aiguilles rocheuses
+  for (const sp of SHIP_HULL_SPHERES) {
+    const c = localToWorld(sp.c, s.pos, s.yaw);
+    const g = terrainHeight(ctx.def.terrain, c.x, c.z);
+    if (c.y - sp.r > g + 2) continue;
+    const n = terrainNormal(ctx.def.terrain, c.x, c.z);
+    const dist = (c.y - g) * n.y;
+    if (dist >= sp.r) continue;
+    const pen = sp.r - dist;
+    s.pos.x += n.x * pen; s.pos.y += n.y * pen; s.pos.z += n.z * pen;
+    const vn = s.vel.x * n.x + s.vel.y * n.y + s.vel.z * n.z;
+    if (vn < 0) {
+      s.vel.x -= vn * n.x * 1.3; s.vel.y -= vn * n.y * 1.3; s.vel.z -= vn * n.z * 1.3;
+      if (-vn > 2) { s.hull = Math.max(0, s.hull - (-vn - 2) * 0.05); ctx.emit('thud', c); }
+      s.yawRate *= 0.6;
     }
   }
   // autres dirigeables
