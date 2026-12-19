@@ -128,8 +128,9 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   Vingt-quatre dirigeables marchands PNJ circulent de ville en ville vers 185 m, contournent
   les cités mortes, les flèches et les autres villes, et choisissent un ponton libre.
 - **Navigation** : une carte est punaisée dans le poste de pilotage (villes, altitudes,
-  colosses et flèches, ruines émergées, sillage pointé toutes les 10 s, échelle, nord, position et cap du navire, destinations des caisses à
-  bord entourées de rouge). Chaque ville a un phare au sommet de sa plus haute flèche, avec
+  colosses et flèches, ruines émergées, échelle, nord, destinations des caisses à
+  bord entourées de rouge). Elle n'indique pas où se trouve le navire : on fait le point
+  soi-même, au compas, aux phares et aux repères. Chaque ville a un phare au sommet de sa plus haute flèche, avec
   sa propre signature : une couleur (blanc, ambre, rouge, vert) et un rythme d'éclats brefs
   (·) et longs (—) suivi d'une longue nuit — aucune ville n'a la même. Sa lueur perce la
   brume mais est masquée par les tours et les obstacles ; la carte donne la signature de

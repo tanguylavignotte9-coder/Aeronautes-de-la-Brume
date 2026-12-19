@@ -533,7 +533,6 @@ export class Game {
   private chartBase: HTMLCanvasElement | null = null;
 
   /** Carte de navigation du poste : villes, phares, ruines, cap et position du navire. */
-  private chartTrail: { x: number; z: number; t: number }[] = [];
   private updateChart() {
     const st = this.conn.state;
     const me = st.players[this.conn.playerId];
@@ -587,7 +586,7 @@ export class Game {
       b.beginPath(); b.moveTo(lx + 40, 120); b.lineTo(lx + 32, 150); b.lineTo(lx + 40, 144); b.lineTo(lx + 48, 150); b.closePath(); b.fill();
       b.font = 'bold 14px Georgia'; b.fillText('N', lx + 35, 168);
       b.font = '9.5px Georgia';
-      ['Phares : chaque', 'ville a sa couleur', 'et son rythme :', '· éclat bref', '— éclat long', 'puis la nuit.', '', '▲ notre navire', '○ livraison', '· ruines émergées', '■ colosses, flèches', '', 'Plafond : 250 m.', 'Au-dessus : givre,', 'air rare, vent fort.'].forEach((l, i) => b.fillText(l, lx, 188 + i * 13.5));
+      ['Phares : chaque', 'ville a sa couleur', 'et son rythme :', '· éclat bref', '— éclat long', 'puis la nuit.', '', '○ livraison', '· ruines émergées', '■ colosses, flèches', '', 'Plafond : 250 m.', 'Au-dessus : givre,', 'air rare, vent fort.'].forEach((l, i) => b.fillText(l, lx, 188 + i * 13.5));
       this.chartBase = c;
     }
     g.drawImage(this.chartBase, 0, 0);
@@ -595,24 +594,6 @@ export class Game {
     const dests = new Set(ship.cargoSlots.filter(Boolean).map((id) => st.crates[id!]?.to).filter(Boolean));
     g.strokeStyle = '#a01e10'; g.lineWidth = 2;
     for (const c of def.cities) if (dests.has(c.id)) { const [x, y] = toC(c.center.x, c.center.z); g.beginPath(); g.arc(x, y, 10, 0, Math.PI * 2); g.stroke(); }
-    // sillage : le pointage du navigateur, toutes les 10 s
-    const last = this.chartTrail[this.chartTrail.length - 1];
-    if (!last || Math.hypot(last.x - ship.pos.x, last.z - ship.pos.z) > 60 && this.time - last.t > 10) {
-      this.chartTrail.push({ x: ship.pos.x, z: ship.pos.z, t: this.time });
-      if (this.chartTrail.length > 90) this.chartTrail.shift();
-    }
-    g.fillStyle = 'rgba(160,30,16,0.75)';
-    for (const p of this.chartTrail) { const [x, y] = toC(p.x, p.z); g.fillRect(x - 1, y - 1, 2, 2); }
-    // le navire, en direct
-    const [sx, sy] = toC(ship.pos.x, ship.pos.z);
-    const fx = -Math.sin(ship.yaw), fy = -Math.cos(ship.yaw);
-    g.fillStyle = '#c0180c'; g.strokeStyle = '#2a1608'; g.lineWidth = 1.5;
-    g.beginPath(); g.moveTo(sx + fx * 12, sy + fy * 12); g.lineTo(sx - fx * 6 - fy * 7, sy - fy * 6 + fx * 7); g.lineTo(sx - fx * 2, sy - fy * 2); g.lineTo(sx - fx * 6 + fy * 7, sy - fy * 6 - fx * 7); g.closePath(); g.fill(); g.stroke();
-    g.fillStyle = '#2a1608'; g.font = '10px Georgia'; g.textAlign = 'left';
-    const lx = M0.x + M0.s + 12;
-    g.fillText(`Alt. ${Math.round(ship.pos.y)} m`, lx, 410);
-    const hdg = ((-ship.yaw * 180) / Math.PI + 360) % 360;
-    g.fillText(`Cap ${Math.round(hdg)}°`, lx, 424);
     view.chart.tex.needsUpdate = true;
   }
 
