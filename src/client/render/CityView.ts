@@ -8,6 +8,7 @@ import { worldBox, placed, merge, mesh } from './geo';
 import { facadeTextures, styledFacadeTextures, plaqueTexture, clockTexture, textCanvas, plaque2Texture, roofTexture, smokeSprite } from './textures';
 import { styleOf, type CityStyle, type RoofKind } from './cityStyles';
 import { Rng } from '../../shared/rng';
+import { buildCityExtras, buildClutter } from './CityExtras';
 
 type V = THREE.Vector3;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -38,7 +39,7 @@ class Batch {
   }
 }
 
-export interface CityBoard { cityId: string; kind: 'offers' | 'reception' | 'market'; page: number; ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture; w: number; h: number; last: string }
+export interface CityBoard { cityId: string; kind: 'offers' | 'reception' | 'market' | 'drydock'; page: number; ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture; w: number; h: number; last: string }
 
 /** Géométrie statique des villes (style industriel, cuivre et brique) et des ruines. */
 export class CityView {
@@ -380,6 +381,23 @@ export class CityView {
     this.buildPlaza(c, B, plazaHalf, rng);
     if (c.anchor) this.buildStays(c, B);
     if (c.drydock) this.buildDrydock(c, B);
+    const xctx: Parameters<typeof buildCityExtras>[0] = {
+      c, add: (m, ...g) => B.add(m, ...g), pt, pbox, cg: this.cg, interactables: this.interactables, bulbs: this.bulbs,
+      lamp: (p, r) => {
+        B.add(M.blackIron, placed(new THREE.CylinderGeometry(0.02, 0.02, 0.6, 4), p.x, p.y + 0.3, p.z));
+        B.add(M.copper, placed(new THREE.ConeGeometry(0.4, 0.3, 10, 1, true), p.x, p.y, p.z));
+        B.add(this.bulbs, placed(new THREE.SphereGeometry(0.13, 8, 6), p.x, p.y - 0.15, p.z));
+        B.add(this.poolMat, this.pool(p.x, y + 0.03, p.z, r));
+        this.lampPositions.push(p.clone().setY(p.y - 0.3));
+      },
+      board: (kind, w, h) => {
+        const tc = textCanvas(w, h);
+        this.boards.push({ cityId: c.id, kind, page: 0, ctx: tc.ctx, tex: tc.texture, w, h, last: '' });
+        return tc;
+      },
+    };
+    buildCityExtras(xctx);
+    buildClutter(xctx);
 
     B.flush(this.cg, this.noShadow);
   }

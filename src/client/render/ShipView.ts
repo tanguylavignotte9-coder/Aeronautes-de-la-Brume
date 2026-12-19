@@ -11,6 +11,7 @@ import { mats } from './materials';
 import { worldBox, mesh } from './geo';
 import { dialTexture, barometerTexture, compassTexture, clockTexture, plaqueTexture, plaque2Texture, noticeTexture, textCanvas } from './textures';
 import { merge } from './geo';
+import { ShipComfort } from './ShipComfort';
 
 const V = (p: { x: number; y: number; z: number }) => new THREE.Vector3(p.x, p.y, p.z);
 const LY = SHIP.lowerDeckY;
@@ -71,6 +72,7 @@ export class ShipView {
   private cabinLight = new THREE.PointLight(0xffd090, 0, 8, 1.4);
   private flicker = 1;
   ledger: { ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture; last: string } | null = null;
+  comfort!: ShipComfort;
   /** Carte de navigation punaisée dans le poste. */
   chart: { ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture; w: number; h: number } | null = null;
   /** Points d'émission (repère local) pour les particules et le son. */
@@ -541,6 +543,18 @@ export class ShipView {
     gauge('batteryEng', dialTexture('Accus', 0, 100, 25, { unit: '%' }), (s) => s.electric.charge * 100, 0, 100, SIDE_R, 0.12);
     smallPlate('PRODUCTION', '+ = les accus se chargent', 2.875, 1.4, 2.78, SIDE_R, 0.26);
     smallPlate('ACCUS', 'Réserve électrique', 2.875, 1.4, 3.62, SIDE_R, 0.26);
+    {
+      // tableau « état du navire » sur le pavois bâbord : l'usure se lit d'un coup d'œil
+      const sb = mesh(new THREE.BoxGeometry(0.05, 0.62, 2.0), M.darkWood, false); sb.position.set(-3.16, 1.48, 5.9); g.add(sb);
+      const sr = mesh(new THREE.BoxGeometry(0.02, 0.65, 2.03), M.brass, false); sr.position.set(-3.14, 1.48, 5.9); g.add(sr);
+      for (const z of [5.0, 6.8]) { const leg = mesh(new THREE.BoxGeometry(0.06, 1.2, 0.06), M.darkWood, false); leg.position.set(-3.16, 0.6, z); g.add(leg); }
+      smallPlate('ÉTAT DU NAVIRE', 'Usure · cale sèche pour tout refaire', -3.12, 1.86, 5.9, SIDE_L, 0.5);
+    }
+    gauge('stHull', dialTexture('Coque', 0, 100, 25, { red: 30, unit: '%' }), (s) => s.hull * 100, 0, 100, SIDE_L, 0.11);
+    gauge('stEnvelope', dialTexture('Enveloppe', 0, 100, 25, { red: 30, unit: '%' }), (s) => (1 - s.balloon.damage) * 100, 0, 100, SIDE_L, 0.11);
+    gauge('stBoiler', dialTexture('Chaudière', 0, 100, 25, { red: 30, unit: '% · tartre' }), (s) => (s.wear?.boiler ?? 1) * 100, 0, 100, SIDE_L, 0.11);
+    gauge('stEngine', dialTexture('Machine', 0, 100, 25, { red: 30, unit: '% · usure' }), (s) => (s.wear?.engine ?? 1) * 100, 0, 100, SIDE_L, 0.11);
+    this.comfort = new ShipComfort(g, this.controls, isPlayer);
     // cap : rose tournante
     const hd = new THREE.Group();
     const hdRim = mesh(new THREE.CylinderGeometry(0.112, 0.112, 0.05, 24), M.brass, false); hdRim.rotation.x = Math.PI / 2; hd.add(hdRim);
@@ -707,6 +721,7 @@ export class ShipView {
       this.cabinLight.position.set(0, below ? -0.75 : SHIP.roofY - 0.3, below ? -3.2 : -7.4);
       this.cabinLight.intensity = elec * (below ? 3 : 2.5);
     }
+    this.comfort.update(s, dtReal, camWorld && this.isPlayer ? this.group.worldToLocal(camWorld.clone()) : null, performance.now() / 1000);
     if (this.clockHands) {
       const h = w.hours % 12, m = (w.hours % 1) * 60;
       this.clockHands.h.rotation.z = -(h / 12) * Math.PI * 2;

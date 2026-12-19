@@ -12,7 +12,8 @@ import { Environment } from './render/Environment';
 import { CityView } from './render/CityView';
 import { FacilityBoard } from './render/FacilityBoard';
 import { ShipView } from './render/ShipView';
-import { crateMesh, npcMesh } from './render/ActorsView';
+import { crateMesh } from './render/ActorsView';
+import { CrowdView, Pigeons } from './render/CrowdView';
 import { Particles } from './render/Particles';
 import { mats } from './render/materials';
 import { Audio } from './audio/Audio';
@@ -21,8 +22,14 @@ import { loadQuality, saveQuality, type QualitySettings } from './Settings';
 import { PerfMonitor } from './debug/PerfMonitor';
 import { demandFactor } from '../shared/sim/market';
 import { GpuTimer } from './debug/GpuTimer';
+import { Hotbar } from './ui/Hotbar';
+import { HeldItem } from './render/HeldItem';
+import { ITEMS, HOTBAR, SHOPS } from '../shared/sim/items';
+import { FAULT_SPOTS } from '../shared/sim/shipLayout';
+import { yardQuote } from '../shared/sim/Simulation';
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
+const V3 = (p: { x: number; y: number; z: number }) => new THREE.Vector3(p.x, p.y, p.z);
 const lerpAngle = (a: number, b: number, t: number) => {
   let d = b - a;
   while (d > Math.PI) d -= Math.PI * 2;
@@ -41,7 +48,8 @@ export class Game {
   private board: FacilityBoard;
   private ships = new Map<string, ShipView>();
   private crates = new Map<string, THREE.Object3D>();
-  private npcs: { root: THREE.Object3D; legs: THREE.Object3D[]; phase: number }[] = [];
+  private crowd: CrowdView | null = null;
+  private pigeons: Pigeons;
   private particles = new Particles();
   private lampLights: THREE.PointLight[] = [];
   private highlights = new Map<THREE.Object3D, THREE.Object3D[]>();
@@ -65,6 +73,8 @@ export class Game {
   readonly perf: PerfMonitor;
   private gpu: GpuTimer;
   private lastFrameT = performance.now();
+  private hotbar = new Hotbar();
+  private held: HeldItem;
 
   constructor(private conn: GameConnection, canvas: HTMLCanvasElement) {
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: this.quality.antialias, powerPreference: 'high-performance' });
@@ -98,7 +108,7 @@ export class Game {
           'à bord': !!me.onShip, 'en vol': !ship?.moored, heure: (st.hours % 24).toFixed(1),
         };
       },
-      extraCounts: () => ({ particules: this.particles.count, 'PNJ visibles': this.npcs.filter((n) => n.root.visible).length, caisses: this.crates.size }),
+      extraCounts: () => ({ particules: this.particles.count, 'PNJ visibles': this.crowd?.visibleCount ?? 0, caisses: this.crates.size }),
     });
     this.perf.onSetting = (k) => this.cycleSetting(k);
     this.applyQuality();
@@ -108,6 +118,10 @@ export class Game {
     this.shovel = makeShovel();
     this.shovel.visible = false;
     this.camera.add(this.shovel);
+    this.held = new HeldItem(this.camera);
+    // pigeons : sur la place de chaque ville et devant la fontaine du quai
+    this.pigeons = new Pigeons(conn.def.cities.flatMap((c) => [{ x: c.center.x + 4, y: c.center.y, z: c.center.z + 4 }, { x: c.fountain.x, y: c.center.y, z: c.fountain.z }]));
+    this.scene.add(...this.pigeons.objects);
     const me = conn.state.players[conn.playerId];
     this.input.yaw = me.yaw;
     this.lastCarry = me.carryYaw;
@@ -209,6 +223,7 @@ export class Game {
       conn.send({ kind: 'use', playerId: me.id, dir: 1 });
     }
     for (const code of inp.takeCodes()) {
+      if (!piloting && inp.locked) this.itemKey(code, me);
       if (!piloting) continue;
       const action = ({ KeyT: 'reverseUp', KeyG: 'reverseDown', KeyH: 'whistle', KeyM: 'moor', Semicolon: 'moor', KeyL: 'lights' } as const)[code as 'KeyT'];
       if (action) conn.send({ kind: 'pilot', playerId: me.id, action });
@@ -223,7 +238,12 @@ export class Game {
       }
     } else this.dragTarget = null;
     const wheel = inp.takeWheel();
-    if (wheel) conn.send({ kind: 'nudge', playerId: me.id, amount: wheel });
+    if (wheel) {
+      // molette : sur une commande, la manœuvre ; sinon elle fait défiler la barre (ou le sac)
+      if (this.hotbar.bagOpen) this.hotbar.moveCursor(-wheel);
+      else if (focusParts[0] === 'ship' || piloting) conn.send({ kind: 'nudge', playerId: me.id, amount: wheel });
+      else { conn.send({ kind: 'select', playerId: me.id, slot: (((me.sel - wheel) % HOTBAR) + HOTBAR) % HOTBAR }); this.hotbar.wake(); }
+    }
 
     const tSim0 = performance.now();
     const alpha = conn.pump(dt);
@@ -272,21 +292,10 @@ export class Game {
     }
 
     // ----- habitants -----
-    if (!this.npcs.length) {
-      for (const n of st.npcs) { const m = npcMesh(n); this.scene.add(m.root); this.npcs.push({ ...m, phase: Math.random() * 6 }); }
-    }
+    if (!this.crowd) { this.crowd = new CrowdView(st.npcs); this.scene.add(this.crowd.group); }
     const camPos = this.camera.position;
-    st.npcs.forEach((n, i) => {
-      const v = this.npcs[i];
-      const pv = conn.prev.npcs[i] ?? n.pos;
-      const x = lerp(pv.x, n.pos.x, alpha), y = lerp(pv.y, n.pos.y, alpha), z = lerp(pv.z, n.pos.z, alpha);
-      v.root.visible = n.visible && Math.hypot(x - camPos.x, z - camPos.z) < 350;
-      v.root.position.set(x, y, z);
-      v.root.rotation.y = n.yaw;
-      v.phase += dt * n.speed * 4.5;
-      const sw = n.speed > 0 ? Math.sin(v.phase) * 0.5 : 0;
-      v.legs[0].rotation.x = sw; v.legs[1].rotation.x = -sw;
-    });
+    this.crowd.update(st.npcs, conn.prev.npcs, alpha, camPos, dt, this.time);
+    this.pigeons.update(camPos, dt, this.time);
 
     // ----- caméra -----
     const pp = conn.prev.players[me.id] ?? me.pos;
@@ -313,7 +322,8 @@ export class Game {
     this.camera.quaternion.copy(look);
     // clic droit maintenu : on plisse les yeux / longue-vue (lire un cadran, la carte, l'horizon)
     {
-      const target = inp.rmb && inp.locked ? 26 : 72;
+      const spy = this.held.current === 'longuevue';
+      const target = inp.rmb && inp.locked ? (spy ? 8 : 26) : 72;
       const fov = this.camera.fov + (target - this.camera.fov) * Math.min(1, dt * 10);
       if (Math.abs(fov - this.camera.fov) > 0.01) { this.camera.fov = fov; this.camera.updateProjectionMatrix(); }
       inp.sensScale = this.camera.fov / 72;
@@ -321,6 +331,10 @@ export class Game {
 
     // objet tenu
     this.shovel.visible = me.held.kind === 'coal';
+    const inHand = me.held.kind === 'none' && !piloting && !me.sequence && !this.hotbar.bagOpen ? me.inv[me.sel]?.id ?? null : null;
+    this.held.set(inHand);
+    this.held.update(dt, st.hours, inp.yaw, this.env.night, this.bob, inp.rmb && inp.locked ? 1 : 0);
+    this.hotbar.update(me, dt, inp.locked, this.focusHint(me.focus, me));
     this.shovel.position.y = -0.42 + (moving ? Math.sin(this.bob * 0.5) * 0.015 : 0);
 
     // ----- surbrillance de l'objet visé -----
@@ -382,6 +396,12 @@ export class Game {
         inFog: camPos.y < FOG_TOP, walking: moving, running: input.run,
         shipMotion: Math.abs(myShip.yawRate) * 20 + Math.abs(myShip.vel.y) + Math.abs(myShip.roll) * 30,
         rain: this.wx.rain, shelter: this.wx.shelter, gust: this.wx.gust,
+        leak: myShip.faults?.includes('leak') ? 1 : 0, distLeak: w(FAULT_SPOTS.leak.pos),
+        bearing: myShip.faults?.includes('bearing') ? Math.min(1, myShip.engine.rpm * 1.5) : 0, distBearing: w(FAULT_SPOTS.bearing.pos),
+        stove: myShip.comfort?.stove ? 1 : 0, distStove: w({ x: -2.3, y: -1.9, z: 0.9 }),
+        music: myShip.comfort?.music ?? null, distMusic: w({ x: 2.25, y: -1.3, z: 0.95 }),
+        purr: this.ships.get(myShip.id)?.comfort.catDist ?? 99,
+        crowd: this.crowdLevel(camPos), night,
       });
     }
 
@@ -414,6 +434,63 @@ export class Game {
     });
   }
 
+  /** Touches de la barre d'objets et du sac (à pied). */
+  private itemKey(code: string, me: { id: string; sel: number; inv: unknown[] }) {
+    const conn = this.conn, hb = this.hotbar;
+    if (code === 'Tab') { hb.bagOpen = !hb.bagOpen; hb.wake(); return; }
+    const digit = /^Digit([1-5])$/.exec(code);
+    if (digit && !this.perf.visible) {
+      const k = Number(digit[1]) - 1;
+      if (hb.bagOpen) conn.send({ kind: 'swap', playerId: me.id, a: hb.cursor, b: k });
+      else conn.send({ kind: 'select', playerId: me.id, slot: k });
+      hb.wake();
+      return;
+    }
+    if (hb.bagOpen) {
+      if (code === 'ArrowRight') hb.moveCursor(1);
+      if (code === 'ArrowLeft') hb.moveCursor(-1);
+      if (code === 'ArrowDown') hb.moveCursor(5);
+      if (code === 'ArrowUp') hb.moveCursor(-5);
+      if (code === 'KeyX') conn.send({ kind: 'drop', playerId: me.id, slot: hb.cursor });
+      if (code === 'Escape') hb.bagOpen = false;
+      return;
+    }
+    if (code === 'KeyF') conn.send({ kind: 'useItem', playerId: me.id });
+  }
+
+  /** Petite indication sous le point de visée pour ce qui n'a pas de plaque (pannes, étals, cloche). */
+  private focusHint(focus: string | null, me: { inv: ({ id: string } | null)[]; money: number }): { title: string; sub?: string } | null {
+    if (!focus) return null;
+    const p = focus.split(':');
+    const has = (id: string) => me.inv.some((x) => x?.id === id);
+    if (p[0] === 'fault') {
+      if (p[2] === 'grease') return { title: 'Graisseur de la machine', sub: 'Clic : graisser (burette)' };
+      const f = FAULT_SPOTS[p[2] as keyof typeof FAULT_SPOTS];
+      const need = [f.tool, f.part].filter(Boolean).map((k) => `${ITEMS[k as keyof typeof ITEMS].name}${has(k!) ? ' ✓' : ' ✗'}`).join(' · ');
+      return { title: f.label, sub: `Clic : réparer (garder l'œil dessus) — ${need}` };
+    }
+    if (p[0] === 'shop') {
+      const city = this.conn.def.cities.find((c) => c.id === p[1]);
+      const sh = city?.shops[Number(p[2])];
+      const it = sh?.items[Number(p[3])];
+      if (!sh || !it) return null;
+      const d = ITEMS[it.id];
+      return { title: `${d.name} — ${d.price} c.`, sub: `${d.desc} · clic : acheter (${SHOPS[sh.kind].name})` };
+    }
+    if (p[0] === 'fountain') return { title: 'Fontaine publique', sub: 'Clic : boire' };
+    if (p[0] === 'yard') {
+      const st = this.conn.state;
+      const ship = st.ships[st.players[this.conn.playerId].shipId];
+      return { title: 'Cloche de la cale sèche', sub: ship ? `Révision complète : ${yardQuote(ship)} c. (navire au ber de radoub)` : undefined };
+    }
+    return null;
+  }
+
+  /** Animation de la ville autour de la caméra : nombre d'habitants proches (0..1). */
+  private crowdLevel(cam: THREE.Vector3): number {
+    return Math.min(1, (this.crowd?.countNear(cam, 30) ?? 0) / 25);
+  }
+
   private shipPose(s: ShipState, alpha: number) {
     const pv = this.conn.prev.ships[s.id];
     if (!pv) return { x: s.pos.x, y: s.pos.y, z: s.pos.z, yaw: s.yaw, pitch: s.pitch, roll: s.roll };
@@ -429,6 +506,18 @@ export class Game {
     const burn = s.isAI ? 0.5 : s.fire.lit ? Math.min(1, s.fire.temp / 1100) : 0;
     if (Math.random() < burn * dt * 25) {
       this.particles.emit(world(v.chimneyTop), new THREE.Vector3(0, 2.2, 0), { life: 7, size: 0.9, grow: 1.1, color: 0x2b2826, alpha: 0.55 * burn + 0.1, spread: 0.6 });
+    }
+    if (s.faults?.includes('leak') && Math.random() < dt * 30) {
+      this.particles.emit(world(V3(FAULT_SPOTS.leak.pos)), new THREE.Vector3(0, 2.5, 0).applyQuaternion(v.group.quaternion).add(new THREE.Vector3((Math.random() - 0.5) * 2, 0, (Math.random() - 0.5) * 2)), { life: 0.9, size: 0.15, grow: 1.8, color: 0xf4f4f0, alpha: 0.4, spread: 0.1 });
+    }
+    if (s.faults?.includes('fuse') && Math.random() < dt * 0.7) {
+      this.particles.emit(world(V3(FAULT_SPOTS.fuse.pos)), new THREE.Vector3(0, 0.6, 0), { life: 0.25, size: 0.06, grow: 0.5, color: 0xfff0a0, alpha: 0.9, spread: 0.1 });
+    }
+    if (s.faults?.includes('bearing') && Math.random() < dt * 4) {
+      this.particles.emit(world(V3(FAULT_SPOTS.bearing.pos)), new THREE.Vector3(0, 0.8, 0), { life: 1.5, size: 0.12, grow: 1.6, color: 0x5a5450, alpha: 0.25, spread: 0.1 });
+    }
+    if (s.comfort?.stove && camD < 40 && Math.random() < dt * (s.comfort.coffee >= 1 ? 8 : 1.5)) {
+      this.particles.emit(world(v.comfort.steamFromKettle!), new THREE.Vector3(0.1, 0.5, 0), { life: 1.4, size: 0.06, grow: 2, color: 0xf8f8f4, alpha: 0.25, spread: 0.03 });
     }
     if (s.boiler.safetyOpen && Math.random() < dt * 40) {
       this.particles.emit(world(v.safetyValve), new THREE.Vector3(0, 7, 0), { life: 1.6, size: 0.4, grow: 1.6, color: 0xf0f0f0, alpha: 0.5, spread: 1.2 });
@@ -477,7 +566,8 @@ export class Game {
       const parts = focus.split(':');
       if (parts[0] === 'ship') obj = this.ships.get(parts[1])?.controls.get(parts[2] as never) ?? null;
       else if (parts[0] === 'crate') obj = this.crates.get(parts[1]) ?? null;
-      else if (parts[0] === 'pier') obj = this.city.interactables.get(focus) ?? null;
+      else if (parts[0] === 'pier' || parts[0] === 'shop' || parts[0] === 'fountain' || parts[0] === 'yard') obj = this.city.interactables.get(focus) ?? null;
+      else if (parts[0] === 'fault') obj = this.ships.get(parts[1])?.comfort.faultObjs.get(parts[2] as never) ?? null;
       else if (parts[0] === 'slot') {
         if (parts[1] === 'ship') {
           const v = this.ships.get(parts[2]);
@@ -657,6 +747,35 @@ export class Game {
         g.font = 'bold 24px Georgia'; g.fillText(title, 18, 38, 476);
         g.font = '17px Georgia';
         lines.forEach((l, i) => g.fillText(l, 18, 70 + i * 23, 476));
+        b.tex.needsUpdate = true;
+        continue;
+      }
+      if (b.kind === 'drydock') {
+        // devis tenu à jour pour le navire du joueur (s'il est au ber de radoub ou non)
+        const me = st.players[this.conn.playerId];
+        const ship = st.ships[me.shipId];
+        const pct = (v: number) => `${Math.round(v * 100)} %`;
+        const atYard = ship?.moored?.cityId === city.id && ship.moored.pier === city.yard.pier;
+        const lines = ship ? [
+          `Coque ${pct(ship.hull)} · Enveloppe ${pct(1 - ship.balloon.damage)}`,
+          `Chaudière ${pct(ship.wear?.boiler ?? 1)} · Machine ${pct(ship.wear?.engine ?? 1)}`,
+          `Pannes en cours : ${ship.faults?.length ? ship.faults.length : 'aucune'}`,
+          '',
+          `Révision complète : ${yardQuote(ship)} couronnes, 2 heures.`,
+          atYard ? 'Votre navire est au ber : sonnez la cloche.' : `Amarrez au QUAI ${city.piers[city.yard.pier].number} (sous le portique).`,
+          '',
+          'Pièces détachées : chandlerie du quai.',
+        ] : [];
+        const title = `Chantier aéronaval — ${city.name}`;
+        const key = title + lines.join('|');
+        if (key === b.last) continue;
+        b.last = key;
+        paper(g, b.w, b.h);
+        g.font = 'bold 26px Georgia'; g.fillText(title, 18, 40, 476);
+        g.font = 'italic 17px Georgia'; g.fillText('Calfatage, couture, détartrage, révision', 18, 66, 476);
+        g.fillRect(16, 76, b.w - 32, 2);
+        g.font = '20px Georgia';
+        lines.forEach((l, i) => { g.font = i === 4 ? 'bold 21px Georgia' : '20px Georgia'; g.fillText(l, 18, 108 + i * 30, 476); });
         b.tex.needsUpdate = true;
         continue;
       }

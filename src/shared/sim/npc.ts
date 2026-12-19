@@ -11,7 +11,13 @@ import { newShip } from './airship';
 /* Habitants : routines quotidiennes le long des rues de la ville      */
 /* ------------------------------------------------------------------ */
 
-interface Poi { pos: Vec3; anchor: Vec3; via?: Vec3[] }
+interface Poi { pos: Vec3; anchor: Vec3; via?: Vec3[]; face?: Vec3 }
+
+const onPortOf = (c: CityDef) => {
+  const P = c.port, right = rightOf(P.yaw);
+  return (along: number, lateral: number) => ({ ...vadd(vadd(P.root, vscale(P.dir, along)), vscale(right, lateral)), y: c.center.y });
+};
+const latOfPort = (c: CityDef, v: Vec3) => { const r = rightOf(c.port.yaw); return (v.x - c.port.root.x) * r.x + (v.z - c.port.root.z) * r.z; };
 
 function housePoi(c: CityDef, idx: number): Poi {
   const h = c.houses[idx];
@@ -22,24 +28,34 @@ function nodePoi(c: CityDef, i: number, j: number, jitter: Vec3 = v3()): Poi {
   const n = streetNode(c, i, j);
   return { pos: vadd(n, jitter), anchor: n };
 }
+/** Passages libres entre les comptoirs de la halle. */
+const gapOf = (l: number) => [-18, 0, 18].reduce((a, b) => (Math.abs(b - l) < Math.abs(a - l) ? b : a));
+/** Un point du quai hors de la halle : on sort de la ville par un passage, on longe l'arrière de la halle. */
+function portSpot(c: CityDef, a: number, l: number, pre: [number, number][] = [], face?: Vec3): Poi {
+  const on = onPortOf(c);
+  const g = gapOf(l);
+  const via = [on(-1.5, g), on(13.9, g), on(13.9, l), ...pre.map(([pa, pl]) => on(pa, pl))];
+  return { pos: on(a, l), anchor: via[via.length - 1], via: via.slice(0, -1), face };
+}
 /** Poste de travail sur le quai : devant un comptoir de la halle, ou au bout d'un ponton. */
 function portPoi(c: CityDef, r: number): Poi {
-  const P = c.port, right = rightOf(P.yaw);
-  const onPort = (along: number, lateral: number) => ({ ...vadd(vadd(P.root, vscale(P.dir, along)), vscale(right, lateral)), y: c.center.y });
-  const latOf = (v: Vec3) => (v.x - P.root.x) * right.x + (v.z - P.root.z) * right.z;
+  const on = onPortOf(c);
   const spots = [...c.hub.office, c.hub.reception, c.hub.market];
-  // passages libres entre les comptoirs de la halle
-  const gapOf = (l: number) => [-18, 0, 18].reduce((a, b) => (Math.abs(b - l) < Math.abs(a - l) ? b : a));
   if (r % 3 !== 0) {
-    const l = latOf(spots[r % spots.length]);
+    const l = latOfPort(c, spots[r % spots.length]);
     const g = gapOf(l);
-    return { pos: onPort(4.6 + (r % 3) * 0.8, l + ((r >> 4) % 5) - 2), anchor: onPort(4.6, g), via: [onPort(-1.5, g)] };
+    return { pos: on(4.6 + (r % 3) * 0.8, l + ((r >>> 4) % 5) - 2), anchor: on(4.6, g), via: [on(-1.5, g)] };
   }
-  const pier = c.piers[r % c.piers.length];
-  const g = gapOf(latOf(pier.root));
-  const pos = vadd(vadd(pier.root, vscale(pier.dir, 4 + (r % 9))), vscale(rightOf(pier.yaw), 0.4));
+  return pierPoi(c, r % c.piers.length, 4 + (r % 9), 0.4);
+}
+function pierPoi(c: CityDef, pi: number, along: number, side: number, face?: Vec3): Poi {
+  const on = onPortOf(c);
+  const pier = c.piers[pi];
+  const pl = latOfPort(c, pier.root);
+  const g = gapOf(pl);
+  const pos = vadd(vadd(pier.root, vscale(pier.dir, along)), vscale(rightOf(pier.yaw), side));
   pos.y = c.center.y;
-  return { pos, anchor: onPort(c.port.depth - 2, latOf(pier.root)), via: [onPort(-1.5, g), onPort(c.hub.depth + 1, g)] };
+  return { pos, anchor: on(c.port.depth - 2, pl), via: [on(-1.5, g), on(c.hub.depth + 1, g)], face };
 }
 
 function nearestNode(c: CityDef, p: Vec3): [number, number] {
@@ -50,30 +66,43 @@ function nearestNode(c: CityDef, p: Vec3): [number, number] {
 }
 
 function route(c: CityDef, from: Poi, to: Poi): Vec3[] {
-  const [i1, j1] = nearestNode(c, from.anchor);
-  const [i2, j2] = nearestNode(c, to.anchor);
+  const [i1, j1] = nearestNode(c, from.via?.[0] ?? from.anchor);
+  const [i2, j2] = nearestNode(c, to.via?.[0] ?? to.anchor);
   return [from.anchor, ...(from.via ? [...from.via].reverse() : []), streetNode(c, i1, j1), streetNode(c, i2, j1), streetNode(c, i2, j2), ...(to.via ?? []), to.anchor, to.pos].map((p) => ({ ...p }));
 }
 
-interface NpcPlan { home: number; work: Poi; tavern: number; npc: NpcState; at: Poi }
+interface NpcPlan { home: number; work: Poi; alt?: Poi; tavern: number; npc: NpcState; at: Poi; face?: Vec3; flip: boolean }
 const plans = new WeakMap<NpcState, NpcPlan>();
+const cityMaps = new WeakMap<WorldDef, Map<string, CityDef>>();
+const cityOf = (def: WorldDef, id: string) => {
+  let m = cityMaps.get(def);
+  if (!m) { m = new Map(def.cities.map((c) => [c.id, c])); cityMaps.set(def, m); }
+  return m.get(id)!;
+};
+
+/** Composition de la foule d'une ville (le reste : bourgeois qui vont et viennent). */
+const CROWD: [NpcState['role'], number][] = [['docker', 12], ['keeper', 3], ['wright', 4], ['merchant', 6], ['worker', 12], ['child', 12], ['crier', 2], ['idler', 12]];
 
 export function spawnNpcs(world: WorldState, def: WorldDef, rng: Rng) {
   for (const c of def.cities) {
     const homes = c.houses.map((h, i) => (isHome(h.kind) ? i : -1)).filter((i) => i >= 0);
-    const count = Math.round(clamp(c.houses.length / 3.5, 12, 20));
-    for (let k = 0; k < count; k++) {
-      const role: NpcState['role'] = k < 7 ? 'docker' : k < 10 ? 'merchant' : 'citizen';
+    const count = Math.round(clamp(c.houses.length * 0.9 + 40, 75, 110));
+    const roles: NpcState['role'][] = [];
+    for (const [r, n] of CROWD) for (let k = 0; k < n; k++) roles.push(r);
+    while (roles.length < count) roles.push('citizen');
+    roles.forEach((role, k) => {
       const home = rng.pick(homes);
       const at = housePoi(c, home);
-      const npc: NpcState = {
+      world.npcs.push({
         id: `npc-${c.id}-${k}`, cityId: c.id, pos: { ...at.pos }, yaw: 0, speed: 0, visible: true,
-        look: rng.int(0, 1e6), role, path: [], activity: 'home', idleUntil: 0,
-      };
-      world.npcs.push(npc);
-    }
+        look: rng.int(0, 1e6) * 16 + k % 16, role, path: [], activity: 'home', idleUntil: 0,
+      });
+    });
   }
 }
+
+/** Rang de l'habitant dans son rôle (pour répartir les postes : 1er vendeur, 2e…). */
+const rankOf = (npc: NpcState) => Number(npc.id.slice(npc.id.lastIndexOf('-') + 1));
 
 function planFor(npc: NpcState, c: CityDef): NpcPlan {
   let p = plans.get(npc);
@@ -81,15 +110,62 @@ function planFor(npc: NpcState, c: CityDef): NpcPlan {
     const r = hash(npc.look);
     const homes = c.houses.map((h, i) => (isHome(h.kind) ? i : -1)).filter((i) => i >= 0);
     const home = homes[r % homes.length];
-    let work: Poi;
+    const on = onPortOf(c);
     const mid = Math.round(c.half / c.cell);
-    if (npc.role === 'docker') work = portPoi(c, r);
-    else if (npc.role === 'merchant') work = r % 2 ? portPoi(c, r * 3 + 1) : nodePoi(c, mid - 1 + (r % 2) * 2, mid - 1 + ((r >> 3) % 2) * 2, v3(((r >> 5) % 5) - 2, 0, ((r >> 8) % 5) - 2));
-    else {
-      const others = c.houses.map((h, i) => (!isHome(h.kind) && h.kind !== 'heap' ? i : -1)).filter((i) => i >= 0);
-      work = housePoi(c, others[r % others.length]);
+    const k = rankOf(npc);
+    let work: Poi, alt: Poi | undefined;
+    const others = c.houses.map((h, i) => (!isHome(h.kind) && h.kind !== 'heap' ? i : -1)).filter((i) => i >= 0);
+    switch (npc.role) {
+      case 'docker': {
+        // va-et-vient entre un ponton et la halle, une caisse sur l'épaule à l'aller
+        work = pierPoi(c, r % c.piers.length, 6 + (r % 7), 0.6);
+        alt = portPoi(c, (r >>> 3) * 3 + 1);
+        break;
+      }
+      case 'keeper': {
+        const sh = c.shops[(k - 12) % c.shops.length];
+        const L = sh.l, side = L > 0 ? 1 : -1;
+        work = portSpot(c, 5.0, L, [[5.7, L + side * 4.4]], vadd(sh.keeper, vscale(c.port.dir, 3)));
+        work.pos = { ...sh.keeper };
+        break;
+      }
+      case 'wright': {
+        const yp = c.yard.pier, yl = latOfPort(c, c.piers[yp].root);
+        if (k % 4 === 3) {
+          // le contremaître, derrière son pupitre
+          const dl = latOfPort(c, c.yard.desk);
+          work = portSpot(c, 20.6, dl, [], vadd(c.yard.desk, vscale(c.port.dir, 4)));
+        } else {
+          const pp = pierPoi(c, yp, 4 + ((r >>> 2) % 26), (r % 2 ? -1 : 1) * 0.9);
+          pp.via = [on(-1.5, gapOf(yl)), on(13.9, gapOf(yl)), on(13.9, yl)];
+          pp.anchor = on(24.5, yl);
+          work = pp;
+          alt = pierPoi(c, yp, 4 + ((r >>> 6) % 26), (r % 3 ? -1 : 1) * 0.9);
+          alt.via = pp.via; alt.anchor = pp.anchor;
+        }
+        break;
+      }
+      case 'worker': work = housePoi(c, others[r % others.length] ?? home); break;
+      case 'child': work = nodePoi(c, mid, mid); break;
+      case 'crier': {
+        work = k % 2 ? nodePoi(c, mid, mid, v3(2.5, 0, -2.5)) : portSpot(c, 15.5, c.shops[0].l * 0.82);
+        break;
+      }
+      case 'idler': {
+        // petits groupes de bavards aux angles de la place
+        const gi = k % 4, mi = k % 3;
+        const ctr = streetNode(c, mid + (gi & 1 ? 1 : -1), mid + (gi & 2 ? 1 : -1));
+        const ang = mi * 2.1 + gi;
+        work = { pos: v3(ctr.x + Math.cos(ang) * 0.85 + 1.5, ctr.y, ctr.z + Math.sin(ang) * 0.85 + 1.5), anchor: ctr, face: v3(ctr.x + 1.5, ctr.y, ctr.z + 1.5) };
+        break;
+      }
+      case 'merchant':
+        work = r % 2 ? portPoi(c, r * 3 + 1) : nodePoi(c, mid - 1 + (r % 2) * 2, mid - 1 + ((r >>> 3) % 2) * 2, v3(((r >>> 5) % 5) - 2, 0, ((r >>> 8) % 5) - 2));
+        break;
+      default:
+        work = housePoi(c, others[r % others.length] ?? home);
     }
-    p = { home, work, tavern: c.houses.findIndex((h) => h.kind === 'tavern'), npc, at: housePoi(c, home) };
+    p = { home, work, alt, tavern: c.houses.findIndex((h) => h.kind === 'tavern'), npc, at: housePoi(c, home), flip: false };
     plans.set(npc, p);
   }
   return p;
@@ -102,35 +178,62 @@ const hash = (n: number) => {
   return (x ^ (x >>> 16)) >>> 0;
 };
 
+const SPEED: Partial<Record<NpcState['role'], number>> = { docker: 1.5, child: 2.3, keeper: 1.2, wright: 1.35, worker: 1.4 };
+
+/** Habitants proches d'un joueur : à chaque pas ; les autres villes vivent au ralenti (1 pas sur 6). */
 export function stepNpcs(world: WorldState, def: WorldDef, rng: Rng) {
   const hour = world.hours % 24;
+  const players = Object.values(world.players);
+  const active = new Set(def.cities.filter((c) => players.some((p) => Math.hypot(p.pos.x - c.center.x, p.pos.z - c.center.z) < c.half + 700)).map((c) => c.id));
+  def.cities.forEach((c, ci) => { if (!active.has(c.id) && (world.tick + ci) % 6 === 0) active.add(c.id + '#slow'); });
   for (const npc of world.npcs) {
-    const c = def.cities.find((cc) => cc.id === npc.cityId)!;
+    let mult = 1;
+    if (!active.has(npc.cityId)) { if (!active.has(npc.cityId + '#slow')) continue; mult = 6; }
+    const c = cityOf(def, npc.cityId);
     const plan = planFor(npc, c);
+    const dt = DT * mult;
     if (npc.path.length) {
       const target = npc.path[0];
       const dx = target.x - npc.pos.x, dz = target.z - npc.pos.z;
       const d = Math.hypot(dx, dz);
-      const speed = npc.role === 'docker' ? 1.5 : 1.25;
-      if (d < 0.15) { npc.path.shift(); continue; }
-      const step = Math.min(d, speed * DT);
+      const speed = (SPEED[npc.role] ?? 1.25) * (npc.activity === 'carry' ? 0.8 : 1);
+      if (d < 0.15) { npc.path.shift(); if (!npc.path.length) npc.speed = 0; continue; }
+      const step = Math.min(d, speed * dt);
       npc.pos.x += (dx / d) * step; npc.pos.z += (dz / d) * step; npc.pos.y = target.y;
       const yaw = yawFromDir(v3(dx, 0, dz));
-      npc.yaw += wrapAngle(yaw - npc.yaw) * Math.min(1, DT * 8);
+      npc.yaw += wrapAngle(yaw - npc.yaw) * Math.min(1, dt * 8);
       npc.speed = speed;
       npc.visible = true;
       continue;
     }
     npc.speed = 0;
+    // arrivé : on se tourne vers ce qu'on regarde (le client, le groupe, le navire)
+    const face = plan.at.face;
+    if (face) npc.yaw += wrapAngle(yawFromDir(v3(face.x - npc.pos.x, 0, face.z - npc.pos.z)) - npc.yaw) * Math.min(1, dt * 4);
     if (world.hours < npc.idleUntil) continue;
 
-    // choix de la prochaine activité selon l'heure
     const phase = (npc.look % 60) / 60; // chacun son rythme
-    let goal: { poi: Poi; activity: string };
-    if (hour < 5.5 + phase || hour >= 22 + phase * 1.5) goal = { poi: housePoi(c, plan.home), activity: 'home' };
-    else if (hour >= 18 + phase * 2 && plan.tavern >= 0 && npc.look % 3 !== 0) goal = { poi: tavernPoi(c, plan.tavern, rng), activity: 'tavern' };
-    else if (hour >= 18 + phase * 2) { const m = Math.round(c.half / c.cell); goal = { poi: nodePoi(c, m - 1 + rng.int(0, 2), m - 1 + rng.int(0, 2), v3(rng.range(-4, 4), 0, rng.range(-4, 4))), activity: 'stroll' }; }
-    else goal = { poi: workSpot(plan.work, rng), activity: 'work' };
+    const night = hour < 5.5 + phase || hour >= 22 + phase * 1.5;
+    let goal: { poi: Poi; activity: string; idle: [number, number] };
+    const role = npc.role;
+    const dayJob = (from: number, to: number) => hour >= from + phase && hour < to + phase;
+    if (night) goal = { poi: housePoi(c, plan.home), activity: 'home', idle: [0.25, 0.25] };
+    else if (role === 'keeper' && dayJob(6.5, 20)) goal = { poi: plan.work, activity: 'sell', idle: [0.5, 1] };
+    else if (role === 'wright' && dayJob(6, 19)) {
+      plan.flip = !plan.flip;
+      goal = { poi: plan.alt && plan.flip ? plan.alt : plan.work, activity: plan.alt ? 'hammer' : 'sell', idle: [0.15, 0.5] };
+    } else if (role === 'docker' && dayJob(6, 20)) {
+      plan.flip = !plan.flip;
+      // vers la halle : chargé ; vers le ponton : à vide
+      goal = { poi: workSpot(plan.flip ? plan.alt! : plan.work, rng), activity: plan.flip ? 'carry' : 'work', idle: [0.03, 0.12] };
+    } else if (role === 'child' && dayJob(8, 19.5)) {
+      const m = Math.round(c.half / c.cell);
+      goal = { poi: nodePoi(c, m - 1 + rng.int(0, 2), m - 1 + rng.int(0, 2), v3(rng.range(-5, 5), 0, rng.range(-5, 5))), activity: 'play', idle: [0.01, 0.06] };
+    } else if (role === 'crier' && dayJob(7, 19)) goal = { poi: workSpot(plan.work, rng), activity: 'cry', idle: [0.2, 0.5] };
+    else if (role === 'idler' && dayJob(9, 21)) goal = { poi: plan.work, activity: 'talk', idle: [0.4, 1.2] };
+    else if (hour >= 18 + phase * 2 && plan.tavern >= 0 && npc.look % 3 !== 0) goal = { poi: tavernPoi(c, plan.tavern, rng), activity: 'tavern', idle: [0.15, 0.6] };
+    else if (hour >= 18 + phase * 2 || role === 'child') { const m = Math.round(c.half / c.cell); goal = { poi: nodePoi(c, m - 1 + rng.int(0, 2), m - 1 + rng.int(0, 2), v3(rng.range(-4, 4), 0, rng.range(-4, 4))), activity: 'stroll', idle: [0.15, 0.6] }; }
+    else goal = { poi: workSpot(plan.work, rng), activity: role === 'worker' ? 'hammer' : 'work', idle: [0.15, 0.6] };
 
     if (goal.activity === npc.activity && (goal.activity === 'home' || goal.activity === 'tavern')) {
       // arrivé : il rentre (on ne le voit plus) ou traîne devant
@@ -139,11 +242,16 @@ export function stepNpcs(world: WorldState, def: WorldDef, rng: Rng) {
       npc.idleUntil = world.hours + 0.25;
       continue;
     }
+    // déjà sur place (vendeur, bavard) : on reste
+    if (goal.activity === npc.activity && (goal.activity === 'sell' || goal.activity === 'talk') && goal.poi === plan.at) {
+      npc.idleUntil = world.hours + rng.range(goal.idle[0], goal.idle[1]);
+      continue;
+    }
     npc.path = route(c, plan.at, goal.poi);
     plan.at = goal.poi;
     npc.activity = goal.activity;
     npc.visible = true;
-    npc.idleUntil = world.hours + rng.range(0.15, 0.6);
+    npc.idleUntil = world.hours + rng.range(goal.idle[0], goal.idle[1]);
   }
 }
 
@@ -153,7 +261,7 @@ function tavernPoi(c: CityDef, idx: number, rng: Rng): Poi {
   return { pos: vadd(p.pos, v3(rng.range(-2, 2), 0, rng.range(-2, 2))), anchor: p.anchor };
 }
 function workSpot(w: Poi, rng: Rng): Poi {
-  return { pos: vadd(w.pos, v3(rng.range(-1.2, 1.2), 0, rng.range(-1.2, 1.2))), anchor: w.anchor };
+  return { ...w, pos: vadd(w.pos, v3(rng.range(-1.2, 1.2), 0, rng.range(-1.2, 1.2))) };
 }
 
 /* ------------------------------------------------------------------ */
@@ -189,6 +297,7 @@ export function planRoute(def: WorldDef, a: Vec3, b: Vec3, depth = 0): Vec3[] {
 function freePier(world: WorldState, c: CityDef, self?: ShipState): number {
   for (let i = 0; i < c.piers.length; i++) {
     if (c.id === 'cuivre' && i === 0) continue;
+    if (c.piers[i].drydock) continue;
     const taken = Object.values(world.ships).some((o) => o !== self && ((o.moored?.cityId === c.id && o.moored.pier === i) || (o.ai?.state === 'flying' && o.ai.targetCity === c.id && o.ai.targetPier === i)));
     if (!taken) return i;
   }

@@ -3,10 +3,11 @@ import { type Vec3, v3, clamp, localToWorld, worldToLocal, wrapAngle, vadd, vsca
 import { Rng } from '../rng';
 import type { ClientCommand, PlayerInput, PilotAction } from '../protocol';
 import { emptyInput } from '../protocol';
-import type { CrateState, FacilityCode, GameEvent, PlayerState, ShipState, WorldState } from './state';
+import type { CrateState, FacilityCode, FaultKind, GameEvent, PlayerState, ShipState, WorldState } from './state';
+import { ITEMS, HOTBAR, INV_SIZE, SHOPS, emptyInventory, invAdd, invHas, invTake, type ItemId } from './items';
 import { generateWorld, type WorldDef } from './worldGen';
 import { PhysicsWorld, initPhysics } from './physicsWorld';
-import { SHIP, SHIP_CARGO_SLOTS, SHIP_CONTROLS, CRATE_SIZE, controlDef, type ShipControlDef } from './shipLayout';
+import { SHIP, SHIP_CARGO_SLOTS, SHIP_CONTROLS, CRATE_SIZE, FAULT_SPOTS, GREASE_SPOT, controlDef, type ShipControlDef } from './shipLayout';
 import { newShip, coldStart, ambientTemp, stepShipSystems, stepShipMotion, findBerth, BALLOON, FIRE_CAP } from './airship';
 import { stepEconomy, cityById, freeHubSlots, initMarket, marketDeliver, GAS_PRICE, WATER_PRICE } from './economy';
 import { spawnNpcs, stepNpcs, spawnAiShips, stepAiShip } from './npc';
@@ -20,7 +21,22 @@ type Target =
   | { kind: 'crate'; crate: CrateState }
   | { kind: 'shipSlot'; ship: ShipState; slot: number }
   | { kind: 'citySlot'; cityId: string; slot: number }
-  | { kind: 'facility'; cityId: string; pier: number; what: 'coal' | 'water' | 'gas' };
+  | { kind: 'facility'; cityId: string; pier: number; what: 'coal' | 'water' | 'gas' }
+  | { kind: 'fault'; ship: ShipState; fault: FaultKind | 'grease' }
+  | { kind: 'shopItem'; cityId: string; shop: number; item: number }
+  | { kind: 'fountain'; cityId: string }
+  | { kind: 'yardBell'; cityId: string };
+
+/** Faim et soif : vides en ~18 h et ~12 h de jeu (1 h = 120 s réelles). */
+const HUNGER_RATE = 1 / (18 * 120);
+const THIRST_RATE = 1 / (12 * 120);
+const NEED_LOW = 0.2;
+
+/** Devis de la cale sèche : coque, enveloppe, chaudière, machine, pannes. */
+export function yardQuote(s: ShipState): number {
+  const w = s.wear ?? { boiler: 1, engine: 1 };
+  return Math.round((1 - s.hull) * 140 + s.balloon.damage * 160 + (1 - w.boiler) * 90 + (1 - w.engine) * 70 + (s.faults?.length ?? 0) * 12);
+}
 
 /**
  * Simulation autoritaire. Elle ne dépend d'aucun rendu : elle peut tourner
@@ -66,6 +82,23 @@ export class Simulation {
       case 'nudge': this.nudge(cmd.playerId, cmd.amount); break;
       case 'drag': this.drag(cmd.playerId, cmd.target, cmd.amount); break;
       case 'pilot': this.pilotAction(cmd.playerId, cmd.action); break;
+      case 'select': { const p = this.state.players[cmd.playerId]; if (p && cmd.slot >= 0 && cmd.slot < HOTBAR) p.sel = cmd.slot | 0; break; }
+      case 'swap': {
+        const p = this.state.players[cmd.playerId];
+        const a = cmd.a | 0, b = cmd.b | 0;
+        if (!p || a === b || a < 0 || b < 0 || a >= INV_SIZE || b >= INV_SIZE) break;
+        [p.inv[a], p.inv[b]] = [p.inv[b], p.inv[a]];
+        break;
+      }
+      case 'drop': {
+        const p = this.state.players[cmd.playerId];
+        const st = p?.inv[cmd.slot | 0];
+        if (!p || !st) break;
+        p.inv[cmd.slot | 0] = null;
+        this.log(p, `Jeté : ${ITEMS[st.id].name}${st.n > 1 ? ` ×${st.n}` : ''}.`);
+        break;
+      }
+      case 'useItem': this.useItem(cmd.playerId); break;
     }
   }
 
@@ -89,9 +122,10 @@ export class Simulation {
     const feet = spawn.pos;
     const p: PlayerState = {
       id, name, pos: feet, velY: 0, yaw: spawn.yaw, pitch: 0, carryYaw: 0, grounded: true, onShip: shipId, shipId, piloting: null,
-      held: { kind: 'none' }, money: 60, lastCity: city.id, focus: null, blackout: 1, choke: 0,
+      held: { kind: 'none' }, inv: emptyInventory(), sel: 0, hunger: 0.8, thirst: 0.75, task: null, money: 60, lastCity: city.id, focus: null, blackout: 1, choke: 0,
       sequence: { kind: 'wake', t: 0, reason: '' }, log: [], note: null,
     };
+    invAdd(p.inv, 'pain', 2); invAdd(p.inv, 'eau', 2); invAdd(p.inv, 'cle');
     this.state.players[id] = p;
     this.phys.addPlayer(id, feet);
     this.log(p, `Réveil à bord de l'Albatros, amarré à ${city.name}.`);
@@ -172,8 +206,9 @@ export class Simulation {
       }
     }
 
-    if (p.sequence) { p.piloting = null; this.stepSequence(p); return; }
+    if (p.sequence) { p.piloting = null; p.task = null; this.stepSequence(p); return; }
 
+    this.stepNeeds(p, input);
     if (p.piloting) {
       this.stepPilot(p, input);
     } else this.walk(p, input);
@@ -182,6 +217,65 @@ export class Simulation {
     const target = this.findTarget(p);
     this.focusCache.set(p.id, target);
     p.focus = target ? targetId(target) : null;
+    this.stepTask(p, target);
+  }
+
+  /** Faim et soif : lentes, jamais mortelles ; en dessous de 20 % on court moins vite. */
+  private stepNeeds(p: PlayerState, input: PlayerInput) {
+    const running = input.run && (input.moveX || input.moveZ) && !p.piloting;
+    const h0 = p.hunger, t0 = p.thirst;
+    p.hunger = Math.max(0, p.hunger - HUNGER_RATE * DT);
+    p.thirst = Math.max(0, p.thirst - THIRST_RATE * DT * (running ? 1.6 : 1));
+    if (h0 >= 0.25 && p.hunger < 0.25) this.log(p, 'Le ventre gargouille : il faudrait manger.');
+    if (t0 >= 0.25 && p.thirst < 0.25) this.log(p, 'La gorge est sèche : il faudrait boire.');
+    // rappels sonores, espacés
+    const low = Math.min(p.hunger, p.thirst);
+    if (low < NEED_LOW && this.state.tick % (60 * 35) === (p.id.length * 97) % (60 * 35)) this.emit('growl', p.pos);
+  }
+
+  /** Réparation en cours : il faut garder l'œil sur la panne. */
+  private stepTask(p: PlayerState, target: Target | null) {
+    const task = p.task;
+    if (!task) return;
+    if (!target || targetId(target) !== task.target || target.kind !== 'fault') { p.task = null; return; }
+    const prev = task.t;
+    task.t += DT;
+    const spot = localToWorld(target.fault === 'grease' ? GREASE_SPOT : FAULT_SPOTS[target.fault].pos, target.ship.pos, target.ship.yaw);
+    if (Math.floor(prev * 2.5) !== Math.floor(task.t * 2.5)) this.emit('tool', spot);
+    if (task.t < task.dur) return;
+    p.task = null;
+    const s = target.ship;
+    if (target.fault === 'grease') {
+      if (!invTake(p.inv, 'burette', true)) return;
+      s.wear.engine = Math.min(0.9, Math.max(s.wear.engine, s.wear.engine + 0.12));
+      this.emit('fixed', spot);
+      this.log(p, 'Machine graissée : elle tourne plus rond.');
+      return;
+    }
+    const def = FAULT_SPOTS[target.fault];
+    if (!invTake(p.inv, def.part as ItemId, true)) return;
+    s.faults = s.faults.filter((f) => f !== target.fault);
+    if (target.fault === 'plank') s.hull = Math.min(1, s.hull + 0.12);
+    if (target.fault === 'tear') s.balloon.damage = Math.max(0, s.balloon.damage - 0.08);
+    this.emit('fixed', spot);
+    this.log(p, `Réparé : ${def.label.toLowerCase()}.`);
+  }
+
+  /** Objet choisi dans la barre : manger, boire (les gadgets agissent côté client). */
+  private useItem(playerId: string) {
+    const p = this.state.players[playerId];
+    if (!p || p.sequence) return;
+    const st = p.inv[p.sel];
+    if (!st) return;
+    const d = ITEMS[st.id];
+    if (d.cat !== 'vivres') return;
+    if (st.uses !== undefined && st.uses <= 0) { this.log(p, `${d.name} : vide. Le remplir au poêle de bord.`); this.emit('deny', p.pos); return; }
+    if ((d.food ?? 0) > 0 && p.hunger > 0.97 && !(d.drink && d.drink > 0 && p.thirst < 0.95)) { this.log(p, 'Plus faim.'); return; }
+    if (!d.food && (d.drink ?? 0) > 0 && p.thirst > 0.97) { this.log(p, 'Plus soif.'); return; }
+    invTake(p.inv, st.id, true);
+    p.hunger = clamp(p.hunger + (d.food ?? 0), 0, 1);
+    p.thirst = clamp(p.thirst + (d.drink ?? 0), 0, 1);
+    this.emit((d.food ?? 0) > (d.drink ?? 0) ? 'eat' : 'gulp', p.pos);
   }
 
   /** Au poste : le joueur reste devant la barre, le clavier manœuvre les commandes. */
@@ -218,7 +312,8 @@ export class Simulation {
 
   private walk(p: PlayerState, input: PlayerInput) {
     // déplacement
-    const speed = (input.run ? 5.2 : 2.8) * (p.held.kind === 'crate' ? 0.6 : 1);
+    const weak = Math.min(p.hunger, p.thirst) < NEED_LOW;
+    const speed = (input.run ? (weak ? 3.9 : 5.2) : 2.8) * (p.held.kind === 'crate' ? 0.6 : 1);
     const mx = clamp(input.moveX, -1, 1), mz = clamp(input.moveZ, -1, 1);
     const len = Math.hypot(mx, mz) || 1;
     const fwd = v3(-Math.sin(p.yaw), 0, -Math.cos(p.yaw));
@@ -327,6 +422,11 @@ export class Simulation {
     for (const s of Object.values(w.ships)) {
       if (Math.hypot(s.pos.x - eye.x, s.pos.z - eye.z) > 30) continue;
       for (const d of SHIP_CONTROLS) consider(localToWorld(d.pos, s.pos, s.yaw), d.radius, { kind: 'control', ship: s, def: d });
+      if (!s.isAI) {
+        for (const f of s.faults ?? []) consider(localToWorld(FAULT_SPOTS[f].pos, s.pos, s.yaw), FAULT_SPOTS[f].r, { kind: 'fault', ship: s, fault: f });
+        const sel = p.inv[p.sel];
+        if (sel?.id === 'burette' && !(s.faults ?? []).includes('bearing')) consider(localToWorld(GREASE_SPOT, s.pos, s.yaw), 0.3, { kind: 'fault', ship: s, fault: 'grease' });
+      }
       if (p.held.kind === 'crate') {
         SHIP_CARGO_SLOTS.forEach((sl, i) => { if (!s.cargoSlots[i]) consider(localToWorld(v3(sl.x, 0.3, sl.z), s.pos, s.yaw), 0.6, { kind: 'shipSlot', ship: s, slot: i }); });
       }
@@ -344,6 +444,12 @@ export class Simulation {
         consider(pier.waterPipe, 0.4, { kind: 'facility', cityId: city.id, pier: pi, what: 'water' });
         consider(pier.gasPump, 0.4, { kind: 'facility', cityId: city.id, pier: pi, what: 'gas' });
       });
+      city.shops.forEach((sh, si) => {
+        if (Math.hypot(sh.pos.x - eye.x, sh.pos.z - eye.z) > 12) return;
+        sh.items.forEach((it, ii) => consider(it.pos, 0.2, { kind: 'shopItem', cityId: city.id, shop: si, item: ii }));
+      });
+      consider(v3(city.fountain.x, city.fountain.y + 0.9, city.fountain.z), 0.45, { kind: 'fountain', cityId: city.id });
+      consider(city.yard.bell, 0.25, { kind: 'yardBell', cityId: city.id });
       if (p.held.kind === 'crate' && Math.hypot(city.hub.center.x - eye.x, city.hub.center.z - eye.z) < city.hub.halfLen + 12) {
         for (const si of freeHubSlots(w, city)) {
           const sl = city.hub.slots[si].pos;
@@ -381,6 +487,7 @@ export class Simulation {
     if (!t) {
       // lâcher une pelletée dans le vide
       if (p.held.kind === 'coal') { p.held = { kind: 'none' }; this.emit('shovel', p.pos); }
+      else this.useItem(playerId);
       return;
     }
     switch (t.kind) {
@@ -421,7 +528,57 @@ export class Simulation {
         return;
       }
       case 'facility': return this.useFacility(p, t);
+      case 'fault': return this.startRepair(p, t);
+      case 'shopItem': return this.buy(p, t);
+      case 'fountain': {
+        if (p.thirst > 0.97) { this.log(p, 'Plus soif.'); return; }
+        p.thirst = Math.min(1, p.thirst + 0.4);
+        this.emit('gulp', p.pos);
+        return;
+      }
+      case 'yardBell': return this.drydock(p, t.cityId);
     }
+  }
+
+  private startRepair(p: PlayerState, t: Extract<Target, { kind: 'fault' }>) {
+    if (p.task) return;
+    if (t.fault === 'grease') {
+      if (!invHas(p.inv, 'burette')) { this.log(p, 'La burette est vide.'); this.emit('deny', p.pos); return; }
+      p.task = { target: targetId(t), t: 0, dur: 2.5 };
+      return;
+    }
+    const def = FAULT_SPOTS[t.fault];
+    const miss: string[] = [];
+    if (def.tool && !invHas(p.inv, def.tool as ItemId)) miss.push(ITEMS[def.tool as ItemId].name.toLowerCase());
+    if (!invHas(p.inv, def.part as ItemId)) miss.push(ITEMS[def.part as ItemId].name.toLowerCase());
+    if (miss.length) { this.log(p, `${def.label} : il manque ${miss.join(' et ')} (chandlerie, quincaillerie).`); this.emit('deny', p.pos); return; }
+    p.task = { target: targetId(t), t: 0, dur: def.dur };
+  }
+
+  private buy(p: PlayerState, t: Extract<Target, { kind: 'shopItem' }>) {
+    const city = cityById(this.def, t.cityId);
+    const sh = city.shops[t.shop];
+    const id = sh.items[t.item].id;
+    const d = ITEMS[id];
+    if (p.money < d.price) { this.log(p, `${d.name} : ${d.price} c., bourse trop légère.`); this.emit('deny', sh.items[t.item].pos); return; }
+    if (!invAdd(p.inv, id)) { this.log(p, 'Sac plein.'); this.emit('deny', sh.items[t.item].pos); return; }
+    p.money -= d.price;
+    this.emit('coin', sh.items[t.item].pos);
+    this.log(p, `Acheté : ${d.name}, -${d.price} c. (${SHOPS[sh.kind].name})`);
+  }
+
+  /** Cloche de la cale sèche : révision complète, payée, pendant ~2 h. */
+  private drydock(p: PlayerState, cityId: string) {
+    const s = this.state.ships[p.shipId];
+    const city = cityById(this.def, cityId);
+    this.emit('bell', city.yard.bell);
+    if (!s || s.moored?.cityId !== cityId || s.moored.pier !== city.yard.pier) { this.log(p, 'Cale sèche : amenez d\'abord votre navire au ber de radoub.'); return; }
+    const cost = yardQuote(s);
+    if (cost < 3) { this.log(p, 'Le contremaître : « Rien à faire, il est comme neuf ! »'); return; }
+    if (p.money < cost) { this.log(p, `Révision : ${cost} c. Bourse insuffisante — réparez vous-même avec les pièces de la chandlerie.`); this.emit('deny', city.yard.bell); return; }
+    p.money -= cost;
+    this.log(p, `Révision complète en cale sèche, -${cost} c.`);
+    p.sequence = { kind: 'drydock', t: 0, reason: '' };
   }
 
   private useControl(p: PlayerState, s: ShipState, d: ShipControlDef, dir: 1 | -1) {
@@ -492,6 +649,36 @@ export class Simulation {
           this.emit('shovel', localToWorld(d.pos, s.pos, s.yaw));
         }
         break;
+      case 'tap': {
+        if (s.tanks.water < 2) { this.log(p, 'Le réservoir d\'eau est vide.'); this.emit('deny', localToWorld(d.pos, s.pos, s.yaw)); break; }
+        if (p.thirst > 0.97) { this.log(p, 'Plus soif.'); break; }
+        s.tanks.water -= 2;
+        p.thirst = Math.min(1, p.thirst + 0.35);
+        this.emit('gulp', localToWorld(d.pos, s.pos, s.yaw));
+        break;
+      }
+      case 'stove': {
+        const cf = s.comfort;
+        const at = localToWorld(d.pos, s.pos, s.yaw);
+        const sel = p.inv[p.sel];
+        if (!cf.stove) { cf.stove = true; this.emit('ignite', at); this.log(p, 'Poêle allumé : le café sera prêt dans un moment.'); break; }
+        if (cf.coffee < 1) { cf.stove = false; this.emit('clank', at); this.log(p, 'Poêle éteint.'); break; }
+        if (sel?.id === 'thermos') { sel.uses = ITEMS.thermos.uses; cf.coffee = 0; this.emit('gulp', at); this.log(p, 'Thermos rempli de café chaud.'); break; }
+        cf.coffee = 0;
+        p.thirst = Math.min(1, p.thirst + 0.25);
+        this.emit('gulp', at);
+        this.log(p, 'Une tasse de café brûlant. Ça réchauffe.');
+        break;
+      }
+      case 'gramophone': {
+        const cf = s.comfort;
+        const owned = (['disque_valse', 'disque_java', 'disque_marche'] as ItemId[]).filter((k) => invHas(p.inv, k));
+        const list: (ItemId | 'base' | null)[] = [null, 'base', ...owned];
+        const i = list.indexOf(cf.music);
+        cf.music = list[(i + 1) % list.length];
+        this.emit('clank', localToWorld(d.pos, s.pos, s.yaw));
+        break;
+      }
       default:
         break;
     }
@@ -570,6 +757,13 @@ export class Simulation {
       if (seq.t > 2.5) { p.sequence = null; p.blackout = 0; }
       return;
     }
+    if (seq.kind === 'drydock') {
+      if (seq.t < 1.5) { p.blackout = clamp(seq.t / 1.2, 0, 1); return; }
+      if (seq.t - DT < 1.5) this.overhaul(p);
+      p.blackout = clamp(1 - (seq.t - 2.5) / 1.5, 0, 1);
+      if (seq.t > 4) { p.sequence = null; p.blackout = 0; }
+      return;
+    }
     if (seq.kind === 'sleep') {
       if (seq.t < 1.5) { p.blackout = clamp(seq.t / 1.2, 0, 1); return; }
       if (seq.t - DT < 1.5) this.skipTime(p);
@@ -584,10 +778,28 @@ export class Simulation {
     if (seq.t > 4.5) { p.sequence = null; p.blackout = 0; }
   }
 
+  /** Les charpentiers ont travaillé deux heures : le navire est remis à neuf. */
+  private overhaul(p: PlayerState) {
+    const s = this.state.ships[p.shipId];
+    this.state.hours += 2;
+    this.passNeeds(p, 2);
+    for (let i = 0; i < 30; i++) { this.state.tick += 120; stepEconomy(this.state, this.def, this.rng); }
+    if (!s) return;
+    s.hull = 1; s.balloon.damage = 0; s.wear = { boiler: 1, engine: 1 }; s.faults = []; s.boiler.damage = 0;
+    this.log(p, 'Deux heures plus tard : coque calfatée, enveloppe recousue, chaudière détartrée, machine révisée.');
+  }
+
+  /** Faim et soif pendant un saut de temps (sommeil, cale sèche) : jamais sous 10 %. */
+  private passNeeds(p: PlayerState, hours: number) {
+    p.hunger = Math.max(Math.min(p.hunger, 0.1), p.hunger - hours * 120 * HUNGER_RATE * 0.5);
+    p.thirst = Math.max(Math.min(p.thirst, 0.1), p.thirst - hours * 120 * THIRST_RATE * 0.5);
+  }
+
   private skipTime(p: PlayerState) {
     const h = this.state.hours % 24;
     const add = h >= 18 || h < 5 ? (h >= 18 ? 30 - h : 6 - h) : 3;
     this.state.hours += add;
+    this.passNeeds(p, add);
     const s = this.state.ships[p.shipId];
     if (s) {
       s.fire.coal = Math.max(0, s.fire.coal - add * 4);
@@ -618,7 +830,7 @@ export class Simulation {
     }
     p.held = { kind: 'none' };
     const taken = (i: number) => Object.values(this.state.ships).some((o) => o !== s && o.moored?.cityId === city.id && o.moored.pier === i);
-    let pierIdx = city.piers.findIndex((_, i) => !taken(i));
+    let pierIdx = city.piers.findIndex((pp, i) => !taken(i) && !pp.drydock);
     if (pierIdx < 0) pierIdx = 0;
     const pier = city.piers[pierIdx];
     if (s && !(s.moored?.cityId === city.id)) {
@@ -701,6 +913,7 @@ export class Simulation {
       best.balloon.damage = clamp(best.balloon.damage + 0.04 + this.rng.range(0, 0.05), 0, 1);
       best.electric.charge *= 0.3;
       best.hull = Math.max(0, best.hull - 0.02);
+      if (!best.isAI) for (const f of ['fuse', 'tear'] as FaultKind[]) if (!best.faults.includes(f) && this.rng.chance(0.6)) best.faults.push(f);
       if (this.rng.chance(0.5)) best.controls.pilotLit = false;
       for (const p of Object.values(w.players)) {
         if (p.onShip !== best.id) continue;
@@ -734,5 +947,9 @@ export function targetId(t: Target): string {
     case 'shipSlot': return `slot:ship:${t.ship.id}:${t.slot}`;
     case 'citySlot': return `slot:city:${t.cityId}:${t.slot}`;
     case 'facility': return `pier:${t.cityId}:${t.pier}:${t.what}`;
+    case 'fault': return `fault:${t.ship.id}:${t.fault}`;
+    case 'shopItem': return `shop:${t.cityId}:${t.shop}:${t.item}`;
+    case 'fountain': return `fountain:${t.cityId}`;
+    case 'yardBell': return `yard:${t.cityId}`;
   }
 }

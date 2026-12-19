@@ -24,7 +24,7 @@ export class Input {
       this.keys.add(e.code);
       this.codes.push(e.code);
       if (e.code === 'KeyE') this.presses.push('interact');
-      if (e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
+      if (e.code === 'Space' || e.code === 'Tab' || e.code.startsWith('Arrow')) e.preventDefault();
     });
     addEventListener('keyup', (e) => this.keys.delete(e.code));
     addEventListener('blur', () => this.release());

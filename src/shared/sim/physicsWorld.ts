@@ -2,7 +2,7 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import type { Vec3 } from '../math';
 import { rightOf, vadd, vscale, localToWorld } from '../math';
 import type { WorldDef, CityDef } from './worldGen';
-import { PIER_GANGWAY } from './worldGen';
+import { YARD, PIER_GANGWAY } from './worldGen';
 import { SHIP_COLLIDERS, CRATE_SIZE } from './shipLayout';
 import { PLAYER_HALF_HEIGHT, PLAYER_RADIUS } from '../constants';
 
@@ -87,6 +87,23 @@ export class PhysicsWorld {
         this.portBox(c, 0.9, 1.1, l - 5, l + 5, y, y + 4);
       }
       for (let l = -c.hub.halfLen - 4.5; l <= c.hub.halfLen + 4.51; l += 9) for (const a of [0.5, c.hub.depth - 0.4]) this.portBox(c, a - 0.18, a + 0.18, l - 0.18, l + 0.18, y, y + 7);
+      // échoppes du quai : fond, côtés, comptoir ; fontaine ; bureau de la cale sèche
+      for (const sh of c.shops) {
+        const L = sh.l;
+        this.portBox(c, 0.9, 1.1, L - 3.6, L + 3.6, y, y + 3.2);
+        for (const sd of [-1, 1]) this.portBox(c, 1, 5.2, L + sd * 3.6 - 0.08, L + sd * 3.6 + 0.08, y, y + 3.2);
+        this.portBox(c, 6.2, 6.9, L - 3.5, L + 3.5, y, y + 1.05);
+      }
+      this.box({ x: c.fountain.x, y: y + 0.4, z: c.fountain.z }, { x: 1.15, y: 0.4, z: 1.15 }, c.port.yaw);
+      {
+        const l = lat(c.yard.desk);
+        this.portBox(c, 21.4, 22.6, l - 1.6, l + 1.6, y, y + 1.05);
+        const yp = c.piers[c.yard.pier], r = rightOf(yp.yaw);
+        for (const a of YARD.frames) for (const sd of [YARD.side0, YARD.side1]) {
+          const q = vadd(vadd(yp.root, vscale(yp.dir, a)), vscale(r, sd));
+          this.box({ x: q.x, y: y + YARD.height / 2, z: q.z }, { x: 0.3, y: YARD.height / 2, z: 0.3 }, yp.yaw);
+        }
+      }
       for (const p of c.piers) {
         const mid = vadd(p.root, vscale(p.dir, p.length / 2));
         this.box({ x: mid.x, y: y - 0.25, z: mid.z }, { x: p.width / 2, y: 0.25, z: p.length / 2 }, p.yaw);

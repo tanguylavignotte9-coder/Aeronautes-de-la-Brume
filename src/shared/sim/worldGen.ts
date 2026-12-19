@@ -2,6 +2,7 @@ import { Rng } from '../rng';
 import type { GoodCat } from './market';
 import { type AABB, type Vec3, forwardOf, rightOf, yawFromDir, vadd, vscale, v3 } from '../math';
 import { WORLD_SEED } from '../constants';
+import { SHOPS, type ItemId, type ShopKind } from './items';
 
 /**
  * Monde statique, généré de façon déterministe à partir d'une graine :
@@ -39,6 +40,27 @@ export interface PierDef {
   waterPipe: Vec3;
   /** Pompe à gaz des brûleurs. */
   gasPump: Vec3;
+  /** Ponton de cale sèche (chantier aéronaval) : réservé aux révisions, pas aux marchands. */
+  drydock?: boolean;
+}
+/** Échoppe du quai : comptoir, marchandises exposées, commerçant derrière. */
+export interface ShopDef {
+  kind: ShopKind;
+  /** Centre de l'échoppe au sol ; yaw : direction vers laquelle regarde la devanture. */
+  pos: Vec3;
+  yaw: number;
+  /** Repère du quai (along, lateral) du centre. */
+  a: number;
+  l: number;
+  items: { id: ItemId; pos: Vec3 }[];
+  keeper: Vec3;
+}
+/** Chantier de la cale sèche : bureau (tableau du devis, cloche de commande). */
+export interface YardDef {
+  pier: number;
+  desk: Vec3;
+  bell: Vec3;
+  yaw: number;
 }
 /** Quai : grande jetée le long d'un côté de la ville, d'où partent les pontons. */
 export interface PortDef {
@@ -101,6 +123,10 @@ export interface CityDef {
   anchor?: TowerDef;
   /** Cale sèche suspendue sous un bord de la plateforme (chantier aéronaval). */
   drydock?: { pos: Vec3; yaw: number; length: number };
+  /** Échoppes du quai, fontaine à boire, chantier de révision. */
+  shops: ShopDef[];
+  fountain: Vec3;
+  yard: YardDef;
 }
 
 export interface WorldDef {
@@ -441,6 +467,15 @@ export function generateWorld(seed = WORLD_SEED): WorldDef {
     obstacles.push(rectAABB(c.port.root, c.port.yaw, 0, c.port.depth, c.port.halfLen, c.center.y - 30, c.center.y));
     obstacles.push(rectAABB(c.port.root, c.port.yaw, 0, HUB_DEPTH, c.hub.halfLen + 5, c.center.y, c.center.y + 15));
     for (const p of c.piers) obstacles.push(pierAABB(p, c.center.y));
+    {
+      // portique de la cale sèche
+      const box = (a: Vec3, b: Vec3, pad: number) => ({ min: v3(Math.min(a.x, b.x) - pad, Math.min(a.y, b.y) - pad, Math.min(a.z, b.z) - pad), max: v3(Math.max(a.x, b.x) + pad, Math.max(a.y, b.y) + pad, Math.max(a.z, b.z) + pad) });
+      for (const a of YARD.frames) {
+        for (const sd of [YARD.side0, YARD.side1]) obstacles.push(box(yardPoint(c, a, sd, -12), yardPoint(c, a, sd, YARD.height), 0.6));
+        obstacles.push(box(yardPoint(c, a, YARD.side0, YARD.height - 1), yardPoint(c, a, YARD.side1, YARD.height + 1), 0.4));
+      }
+      obstacles.push(box(yardPoint(c, 0, YARD.side1, -1), yardPoint(c, PIER_LENGTH, YARD.side1, 1.2), 1));
+    }
     if (c.drydock) {
       const d = c.drydock;
       obstacles.push({ min: v3(d.pos.x - 24, d.pos.y - 10, d.pos.z - 24), max: v3(d.pos.x + 24, c.center.y - 2, d.pos.z + 24) });
@@ -452,6 +487,16 @@ export function generateWorld(seed = WORLD_SEED): WorldDef {
       for (let j = Math.floor(o.min.z / GRID_SIZE); j <= Math.floor(o.max.z / GRID_SIZE); j++) (grid[`${i},${j}`] ??= []).push(k);
   });
   return { seed, cities, ruins, spans, wrecks, tall, obstacles, grid };
+}
+
+/**
+ * Portique de la cale sèche : trois cadres qui enjambent le poste d'amarrage (poteaux sur le
+ * ponton et sur une passerelle extérieure, traverse au-dessus du ballon).
+ */
+export const YARD = { side0: -1.6, side1: 18.5, frames: [4, 17, 30], height: 23 };
+export function yardPoint(c: CityDef, along: number, side: number, y = 0): Vec3 {
+  const p = c.piers[c.yard.pier], r = rightOf(p.yaw);
+  return v3(p.root.x + p.dir.x * along + r.x * side, c.center.y + y, p.root.z + p.dir.z * along + r.z * side);
 }
 
 /** Boîte englobante d'un rectangle (along 0..depth vers l'extérieur, ±half latéral). */
@@ -494,7 +539,9 @@ function generateCity(rng: Rng, s: CitySpec): CityDef {
   const portYaw = yawFromDir(portDir);
   const portRight = rightOf(portYaw);
   const portRoot = vadd(center, vscale(portDir, half));
-  const halfLen = ((s.piers - 1) / 2) * PIER_SPACING + 14;
+  // un ponton de plus : celui de la cale sèche, au bout du quai
+  const nPiers = s.piers + 1;
+  const halfLen = ((nPiers - 1) / 2) * PIER_SPACING + 14;
   const port: PortDef = { root: portRoot, dir: portDir, yaw: portYaw, halfLen, depth: PORT_DEPTH };
   /** Point sur le quai : along (vers l'extérieur depuis le bord de la ville), lateral. */
   const onPort = (along: number, lateral: number, y = 0) => {
@@ -562,7 +609,7 @@ function generateCity(rng: Rng, s: CitySpec): CityDef {
 
   // pontons, perpendiculaires au quai (numérotés de gauche à droite)
   const piers: PierDef[] = [];
-  const lats = Array.from({ length: s.piers }, (_, k) => (k - (s.piers - 1) / 2) * PIER_SPACING);
+  const lats = Array.from({ length: nPiers }, (_, k) => (k - (nPiers - 1) / 2) * PIER_SPACING);
   const order = [...lats].sort((a, b) => Math.abs(a) - Math.abs(b) || a - b);
   for (const lateral of order) {
     const root = onPort(PORT_DEPTH, lateral);
@@ -578,8 +625,23 @@ function generateCity(rng: Rng, s: CitySpec): CityDef {
       coalChute: at(12, 1.5, 1.0),
       waterPipe: at(10, 1.5, 1.0),
       gasPump: at(8, 1.5, 1.0),
+      drydock: lateral === order[order.length - 1],
     });
   }
+  const yardPier = piers.findIndex((p) => p.drydock);
+  const yardLat = order[order.length - 1];
+  const yardSide = Math.sign(yardLat) || 1;
+  const yard: YardDef = { pier: yardPier, desk: onPort(PORT_DEPTH - 4, yardLat - yardSide * 5), bell: onPort(PORT_DEPTH - 3.4, yardLat - yardSide * 5, 1.15), yaw: portYaw };
+
+  // échoppes du quai, de part et d'autre de la halle
+  const shopAt = (kind: ShopKind, l: number): ShopDef => {
+    const ids = SHOPS[kind].items;
+    const items = ids.map((id, k) => ({ id, pos: onPort(6.55, l - 2.9 + (ids.length > 1 ? (k * 5.8) / (ids.length - 1) : 0), 1.12) }));
+    return { kind, pos: onPort(4, l), yaw: portYaw, a: 4, l, items, keeper: onPort(5.0, l) };
+  };
+  const shopSide = -yardSide;
+  const shops: ShopDef[] = [shopAt('epicerie', shopSide * 47), shopAt('quincaillerie', shopSide * 56), shopAt('chandlerie', -shopSide * 47)];
+  const fountain = onPort(16, shopSide * 47);
 
   const lamps: Vec3[] = [];
   for (let i = 0; i <= n; i += 3) for (let j = 0; j <= n; j += 3) {
@@ -596,7 +658,7 @@ function generateCity(rng: Rng, s: CitySpec): CityDef {
   const highest = towers.reduce<TowerDef | null>((b, t) => (!b || t.top > b.top ? t : b), null);
   const beacon = highest ? v3(highest.x, highest.top + 13, highest.z) : onPort(HUB_DEPTH / 2, 0, 13);
 
-  return { id: s.id, name: s.name, center, half, cell, houses, towers, foot, port, hub, companies: s.companies.map((c) => ({ ...c, produces: [...c.produces] })), needs: { ...s.needs }, piers, lamps, stacks, coalPrice: s.coal, hasClock: !!s.clock, beacon, beaconCode: BEACONS[s.id].code, beaconColor: BEACONS[s.id].color, beaconColorName: BEACONS[s.id].name };
+  return { id: s.id, name: s.name, center, half, cell, houses, towers, foot, port, hub, companies: s.companies.map((c) => ({ ...c, produces: [...c.produces] })), needs: { ...s.needs }, piers, lamps, stacks, coalPrice: s.coal, hasClock: !!s.clock, beacon, beaconCode: BEACONS[s.id].code, beaconColor: BEACONS[s.id].color, beaconColorName: BEACONS[s.id].name, shops, fountain, yard };
 }
 
 function makeHouse(rng: Rng, s: CitySpec, kind: HouseKind, cx: number, cz: number, center: Vec3): HouseDef {

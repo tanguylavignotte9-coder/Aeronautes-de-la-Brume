@@ -1,7 +1,7 @@
 import { DT, FOG_TOP, GRAVITY } from '../constants';
 import { clamp, forwardOf, rightOf, localToWorld, vdot, wrapAngle, type Vec3, v3 } from '../math';
-import type { ShipState, WorldState, CrateState } from './state';
-import { SHIP, SHIP_HULL_SPHERES, SHIP_CARGO_SLOTS, SHIP_PROPS } from './shipLayout';
+import type { ShipState, WorldState, CrateState, FaultKind } from './state';
+import { SHIP, SHIP_HULL_SPHERES, SHIP_CARGO_SLOTS, SHIP_PROPS, FAULT_SPOTS } from './shipLayout';
 import { type WorldDef, type PierDef, obstaclesNear } from './worldGen';
 import { CLOUD_BASE, CLOUD_TOP, THIN_AIR } from './altitude';
 import { windAt, rainAt, turbulenceAt, weatherTempOffset } from './weather';
@@ -105,6 +105,9 @@ export function newShip(id: string, name: string, pos: Vec3, yaw: number, isAI: 
     electric: { charge: 0.75, gen: 0, drain: 0, lit: true },
     tanks: { coal: 320, water: 700, ballast: 900 },
     hull: 1,
+    wear: { boiler: 1, engine: 1 },
+    faults: [],
+    comfort: { music: null, stove: false, coffee: 0 },
     moored: null,
     cargoSlots: SHIP_CARGO_SLOTS.map(() => null),
     mass: 0, lift: 0, steamFlow: 0, airspeed: 0,
@@ -153,7 +156,11 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
   f.temp += (targetT - f.temp) * dt * (targetT > f.temp ? 0.25 : 0.06);
   // sans air (tirage fermé) le feu s'étouffe : le charbon restant ne brûle plus
   if (f.lit && (f.coal <= 0.01 || c.damperShut) && f.temp < 140) f.lit = false;
-  const heatKW = burn * COAL_HEAT_KJ * (c.doorOpen ? 0.45 : 0.62);
+  // une chaudière usée (tartre, tubes fatigués) rend moins de chaleur à l'eau
+  const wear = (s.wear ??= { boiler: 1, engine: 1 });
+  const faults = (s.faults ??= []);
+  const heatKW = burn * COAL_HEAT_KJ * (c.doorOpen ? 0.45 : 0.62) * (0.75 + 0.25 * wear.boiler);
+  wear.boiler = Math.max(0, wear.boiler - (burn / 0.11) * dt * (0.03 / 120));
 
   // ---------- Chaudière (circuit primaire, haute pression) ----------
   const b = s.boiler;
@@ -173,7 +180,7 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
   const engineSteam = c.throttle * 0.36 * (b.reserve > 0.5 ? 0.35 + 0.65 * secK : 0);
   const altSteam = c.alternator * 0.04 * (b.reserve > 0.5 ? 1 : 0);
   const whistleSteam = c.whistle > 0 && resP > 0.5 ? 0.1 : 0;
-  const leak = b.reserve * 0.0006; // condensation / fuites
+  const leak = b.reserve * (faults.includes('leak') ? 0.012 : 0.0006); // condensation / fuites (joint soufflé : ça siffle)
   let out = engineSteam + altSteam + whistleSteam + leak;
   out = Math.min(out, b.reserve / dt + reducer);
   b.reserve = clamp(b.reserve + (reducer - out) * dt, 0, RESERVE.kgPerBar * RESERVE.max);
@@ -202,7 +209,9 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
   b.damage = clamp(b.damage, 0, 1);
 
   // ---------- Machine (alimentée par le réservoir détendu) ----------
-  const enginePower = engineSteam > 0 ? clamp(c.throttle * (0.35 + 0.65 * secK) * 1.1, 0, 1.15) : 0;
+  const enginePower = (engineSteam > 0 ? clamp(c.throttle * (0.35 + 0.65 * secK) * 1.1, 0, 1.15) : 0)
+    * (0.8 + 0.2 * wear.engine) * (faults.includes('bearing') ? 0.6 : 1);
+  wear.engine = Math.max(0, wear.engine - s.engine.rpm * dt * (faults.includes('bearing') ? 0.12 : 0.03) / 120);
   // la machine tourne toujours dans le même sens : ce sont les nacelles qui orientent la poussée
   const targetRpm = enginePower;
   s.engine.rpm += (targetRpm - s.engine.rpm) * dt * 0.6;
@@ -222,7 +231,7 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
 
   // ---------- Alternateur & éclairage ----------
   const e = s.electric;
-  e.gen = altSteam > 0 ? (altSteam / 0.04) * 0.012 * Math.min(1, b.reserveP / 3) : 0;
+  e.gen = altSteam > 0 && !faults.includes('fuse') ? (altSteam / 0.04) * 0.012 * Math.min(1, b.reserveP / 3) : 0;
   const drain = c.lights ? 0.0035 : 0.0003;
   e.drain = drain;
   e.charge = clamp(e.charge + (e.gen - drain) * dt, 0, 1);
@@ -253,7 +262,7 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
   }
   const wind = windAt(ctx.world, s.pos);
   const windSpd = Math.hypot(wind.x, wind.z);
-  const lossBalloon = (BALLOON.loss * (1 + bl.damage) * (1 + windSpd * 0.02) + BALLOON.ventLoss * vent + rain * 10) * (bl.temp - ta);
+  const lossBalloon = (BALLOON.loss * (1 + bl.damage) * (faults.includes('tear') ? 1.35 : 1) * (1 + windSpd * 0.02) + BALLOON.ventLoss * vent + rain * 10) * (bl.temp - ta);
   // gouttières de l'enveloppe : la pluie remplit le réservoir d'eau
   s.tanks.water = Math.min(SHIP.caps.water, s.tanks.water + rain * 0.9 * dt);
   // rafales : la veilleuse peut être soufflée (moins si le brûleur est ouvert)
@@ -274,6 +283,27 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
   const ballast = Math.max(c.ballastValve, c.ballastPull ? 1 : 0);
   s.tanks.ballast = Math.max(0, s.tanks.ballast - ballast * 60 * dt);
   c.whistle = Math.max(0, c.whistle - dt);
+
+  // ---------- Pannes en vol ----------
+  // rares (une toutes les ~15 min de vol), plus fréquentes quand le navire est usé
+  if (!s.isAI && !s.moored) {
+    const roll = (k: FaultKind, rate: number, label: string) => {
+      if (faults.includes(k) || ctx.rand() >= rate * dt) return;
+      faults.push(k);
+      ctx.emit('fault', localToWorld(FAULT_SPOTS[k].pos, s.pos, s.yaw));
+      ctx.note?.(s, label);
+    };
+    const base = 1 / 4500;
+    roll('leak', base * (gauge > 8 ? 1 : 0) * (0.4 + 2 * (1 - wear.boiler)), 'Un joint a soufflé : fuite de vapeur à la chaufferie (clé + joint).');
+    roll('bearing', base * clamp(s.engine.rpm, 0, 1) * (0.4 + 2 * (1 - wear.engine)), 'Un palier de la machine chauffe et grince (burette).');
+    roll('fuse', base * 0.6 * c.alternator, 'Le fusible de l\'alternateur a grillé : les accus ne chargent plus.');
+    roll('tear', base * 0.5 * (0.3 + bl.damage * 3 + (windSpd > 10 ? 1 : 0)), 'Une couture de l\'enveloppe a lâché : le ballon perd sa chaleur (nécessaire + rustine).');
+  }
+  if (faults.includes('plank')) s.hull = Math.max(0, s.hull - 0.00003 * dt);
+
+  // ---------- Confort de bord ----------
+  const cf = (s.comfort ??= { music: null, stove: false, coffee: 0 });
+  if (cf.stove) cf.coffee = Math.min(1, cf.coffee + dt / 90);
 
   // ---------- Brume corrosive ----------
   const gondolaDepth = FOG_TOP - (s.pos.y - 0.5);
@@ -382,6 +412,10 @@ function collideShip(s: ShipState, ctx: ShipStepCtx) {
         if (-vn > 2.5) {
           s.hull = Math.max(0, s.hull - (-vn - 2.5) * 0.04);
           ctx.emit('thud', c);
+          if (!s.isAI && -vn > 3.2 && !(s.faults ??= []).includes('plank')) {
+            s.faults.push('plank');
+            ctx.note?.(s, 'Le choc a enfoncé un bordé de la coque (marteau + tôle).');
+          }
         }
         s.yawRate *= 0.7;
       }

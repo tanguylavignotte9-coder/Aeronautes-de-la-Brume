@@ -38,7 +38,12 @@ export type ClientCommand =
   /** Glisser une vanne / un levier (clic maintenu + souris). amount en fraction de la course. */
   | { kind: 'drag'; playerId: string; target: string; amount: number }
   /** Action ponctuelle au poste de pilotage. */
-  | { kind: 'pilot'; playerId: string; action: PilotAction };
+  | { kind: 'pilot'; playerId: string; action: PilotAction }
+  /** Barre d'objets : case choisie (0..4), échange de deux cases, jeter, utiliser l'objet en main. */
+  | { kind: 'select'; playerId: string; slot: number }
+  | { kind: 'swap'; playerId: string; a: number; b: number }
+  | { kind: 'drop'; playerId: string; slot: number }
+  | { kind: 'useItem'; playerId: string };
 
 export const emptyInput = (): PlayerInput => ({
   moveX: 0, moveZ: 0, run: false, jump: false, yaw: 0, pitch: 0, pilot: null,

@@ -103,6 +103,8 @@ function buildColliders(): BoxDef[] {
   out.push(box(-2.15, LY + 0.25, -5.2, 0.55, 0.25, 0.95));     // lit
   out.push(box(-2.2, LY + 0.25, -3.75, 0.5, 0.25, 0.3));       // coffre
   out.push(box(0.6, LY + 0.4, -5.9, 0.65, 0.4, 0.3));          // bureau
+  out.push(box(-2.3, LY + 0.45, 0.9, 0.36, 0.45, 0.36));       // poêle
+  out.push(box(2.25, LY + 0.38, 0.95, 0.34, 0.38, 0.34));      // guéridon du gramophone
   // --- poste de pilotage ---
   out.push(box(0, 0.5, -8.15, 1.15, 0.5, 0.25));               // pupitre central
   out.push(box(-1.85, 0.5, -7.45, 0.8, 0.5, 0.25, 0.75));      // pupitre bâbord (ballon)
@@ -131,7 +133,7 @@ export type ShipControlKind =
   | 'helm' | 'throttle' | 'reverser' | 'mooring' | 'lights' | 'whistle'
   | 'pilotLight' | 'burnerReg' | 'burnerMain' | 'ventValve' | 'ballastValve'
   | 'furnace' | 'coalBunker' | 'damper' | 'governorSet' | 'injector' | 'alternator'
-  | 'bunk' | 'chest' | 'ledger';
+  | 'bunk' | 'chest' | 'ledger' | 'tap' | 'stove' | 'gramophone';
 
 export type ContinuousKey = 'rudder' | 'throttle' | 'burnerReg' | 'burnerMain' | 'ventValve' | 'ballastValve' | 'damper' | 'injector' | 'alternator' | 'governorSet';
 
@@ -184,6 +186,9 @@ export const SHIP_CONTROLS: ShipControlDef[] = [
   // quartiers
   { kind: 'bunk', pos: { x: -2.15, y: -1.95, z: -5.2 }, facing: Math.PI / 2, radius: 0.55, label: 'COUCHETTE', hint: 'Dormir (amarré)', interaction: 'click', model: 'none', plaque: { down: -0.55, out: -0.6 } },
   { kind: 'chest', pos: { x: -2.2, y: -1.95, z: -3.75 }, facing: Math.PI / 2, radius: 0.4, label: 'COFFRE', hint: 'Ouvrir · fermer', interaction: 'click', model: 'none', plaque: { down: 0.3, out: 0.52 } },
+  { kind: 'tap', pos: { x: -2.66, y: -1.45, z: -1.5 }, facing: Math.PI / 2, radius: 0.16, label: 'ROBINET', hint: 'Boire · eau de bord', interaction: 'click', model: 'none', plaque: { down: 0.3, out: 0.12 } },
+  { kind: 'stove', pos: { x: -2.3, y: -1.5, z: 0.9 }, facing: Math.PI / 2, radius: 0.36, label: 'POÊLE & CAFETIÈRE', hint: 'Allumer · une tasse · remplir le thermos', interaction: 'click', model: 'none', plaque: { down: 0.62, out: 0.4 } },
+  { kind: 'gramophone', pos: { x: 2.25, y: -1.6, z: 0.95 }, facing: -Math.PI / 2, radius: 0.3, label: 'GRAMOPHONE', hint: 'Disque suivant · arrêter', interaction: 'click', model: 'none', plaque: { down: 0.55, out: 0.38 } },
   { kind: 'ledger', pos: { x: 0.6, y: -1.66, z: -5.85 }, facing: 0, radius: 0.32, label: 'LIVRE DE BORD', hint: 'Comptes et journal', interaction: 'click', model: 'none', plaque: { down: 0.5, out: 0.36 } },
 ];
 
@@ -234,6 +239,11 @@ export const SHIP_GAUGES = {
   ammeter: { x: 2.86, y: 1.62, z: 2.78 },
   batteryEng: { x: 2.86, y: 1.62, z: 3.62 },
   clock: { x: 0.6, y: -0.85, z: -6.17 },
+  // état du navire (usure) : coque, enveloppe, chaudière, machine
+  stHull: { x: -3.1, y: 1.5, z: 5.15 },
+  stEnvelope: { x: -3.1, y: 1.5, z: 5.65 },
+  stBoiler: { x: -3.1, y: 1.5, z: 6.15 },
+  stEngine: { x: -3.1, y: 1.5, z: 6.65 },
 };
 
 /** Sphères de collision du dirigeable contre le décor (repère local). */
@@ -243,6 +253,21 @@ for (let z = -14; z <= 14; z += 4) {
   const t = z / SHIP.envelope.halfLength;
   SHIP_HULL_SPHERES.push({ c: { x: 0, y: SHIP.envelope.y, z }, r: SHIP.envelope.radius * Math.sqrt(Math.max(0.15, 1 - t * t)) });
 }
+
+/** Emplacements des pannes (repère local) : on les répare en les visant, outil et pièce dans le sac. */
+import type { FaultKind } from './state';
+export const FAULT_SPOTS: Record<FaultKind, { pos: Vec3; r: number; label: string; tool: string | null; part: string; dur: number }> = {
+  leak: { pos: { x: 1.3, y: 1.45, z: 7.4 }, r: 0.3, label: 'Fuite de vapeur', tool: 'cle', part: 'joint', dur: 3 },
+  bearing: { pos: { x: -1.58, y: 1.0, z: 9.4 }, r: 0.3, label: 'Palier qui chauffe', tool: null, part: 'burette', dur: 2.5 },
+  tear: { pos: { x: 0, y: 4.25, z: -1.0 }, r: 0.7, label: 'Accroc à l\'enveloppe', tool: 'aiguille', part: 'rustine', dur: 3.5 },
+  plank: { pos: { x: -3.2, y: 0.55, z: -1.5 }, r: 0.4, label: 'Bordé enfoncé', tool: 'marteau', part: 'tole', dur: 3.5 },
+  fuse: { pos: { x: 2.95, y: 1.3, z: 2.45 }, r: 0.22, label: 'Fusible grillé', tool: null, part: 'fusible', dur: 1.5 },
+};
+/** Graissage de la machine (toujours possible, burette en main) : rattrape un peu d'usure. */
+export const GREASE_SPOT: Vec3 = { x: -1.58, y: 1.0, z: 9.4 };
+
+/** Tableau « ÉTAT DU NAVIRE » sur le pavois bâbord de la chaufferie (4 cadrans, voir SHIP_GAUGES.st*). */
+export const STATE_BOARD = { x: -3.14, y: 1.45, z: 5.9 };
 
 /** Hélices (rendu + son). */
 export const SHIP_PROPS: Vec3[] = [{ x: -5.4, y: 0.6, z: 9.0 }, { x: 5.4, y: 0.6, z: 9.0 }];

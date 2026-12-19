@@ -34,6 +34,9 @@ npm run typecheck
 | Vanne, levier, barre (manœuvre) | **maintenir le clic gauche et glisser la souris** dans le sens voulu, **ou molette** |
 | Zoom / longue-vue (lire un cadran, la carte, scruter l'horizon) | **maintenir le clic droit** |
 | Prendre le poste de pilotage | clic gauche (ou E) en visant la barre |
+| Choisir l'objet en main (barre d'objets) | **1 à 5** ou molette (quand on ne vise rien) |
+| Manger / boire / utiliser l'objet en main | **F** (ou clic gauche dans le vide) |
+| Sac (13 places) | **Tab** — molette/flèches : choisir · 1 à 5 : ranger dans la barre · X : jeter |
 | Plein écran / outils dev | F11 / F12 |
 | Panneau de performance | F3 (touches 1 à 6 : réglages graphiques à chaud) |
 | Rapport de performance (10 s) | F4 → fichier dans `rapports/` + presse-papier |
@@ -194,6 +197,29 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   de lumière au sol se voit de loin). Les phares ne s'allument qu'au crépuscule et pâlissent
   avec la distance. La météo évolue lentement : dépressions, cellules et nuages dérivent
   sans hâte.
+
+- **Vie de bord** : faim et soif baissent doucement (≈ 18 h et 12 h de jeu, plus vite en
+  courant). Rien de mortel : estomac qui gargouille, course ralentie et vue voilée quand on
+  néglige. Pain, saucisson, conserves, eau, bière ; fontaine publique gratuite en ville,
+  robinet d'eau à bord (tiré du réservoir) et poêle des quartiers (café, thermos).
+- **Entretien du navire** : la chaudière et la machine s'usent avec l'usage (rendement en
+  baisse). En vol surviennent des pannes visibles et audibles : fuite de vapeur (clé +
+  joint), palier qui chauffe (burette), déchirure d'enveloppe (aiguille + rustine), bordé
+  enfoncé après un choc (marteau + tôle), fusible grillé par la foudre (fusible). On les
+  répare à la main en visant la panne avec l'outil et la pièce dans le sac. La burette
+  regraisse aussi la machine. Le **tableau d'état** (salle des machines) résume coque,
+  enveloppe, chaudière et machine.
+- **Cale sèche** : au bout de chaque port, un portique de radoub. Amarrer le navire au
+  dernier ponton, sonner la cloche du bureau : devis affiché, révision complète (≈ 2 h),
+  payée à la livraison.
+- **Boutiques** (dans chaque port) : épicerie (vivres), shipchandler (pièces, outils) et
+  quincaillerie (lanterne, longue-vue, montre, boussole, disques). Viser un article
+  et cliquer pour l'acheter.
+- **Confort de bord** : poêle à bois avec bouilloire, gramophone (air de bord + disques
+  achetés), tapis, plantes, tableaux, bibliothèque, lanterne qui se balance… et un chat.
+- **Villes animées** : 75 à 110 habitants par ville — dockers, marchands, ouvriers du
+  radoub, crieurs, enfants qui jouent, badauds qui discutent ; pigeons, linge aux fenêtres,
+  charrettes, rumeur de foule.
 
 ## Architecture
 

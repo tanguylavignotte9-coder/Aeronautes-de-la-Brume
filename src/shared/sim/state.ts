@@ -1,6 +1,10 @@
 import type { WeatherState } from './weather';
 import type { CityMarket } from './market';
 import type { Vec3 } from '../math';
+import type { ItemId, ItemStack } from './items';
+
+/** Pannes localisées, à réparer à la main (outil + pièce). */
+export type FaultKind = 'leak' | 'bearing' | 'tear' | 'plank' | 'fuse';
 
 /**
  * État dynamique complet du monde. Uniquement des données simples (sérialisables),
@@ -56,6 +60,12 @@ export interface ShipState {
   electric: { charge: number; gen: number; drain: number; lit: boolean };
   tanks: { coal: number; water: number; ballast: number };
   hull: number;
+  /** Usure (1 = neuf) : la cale sèche la remet à neuf ; la coque et l'enveloppe sont hull et balloon.damage. */
+  wear: { boiler: number; engine: number };
+  /** Pannes en cours (une au plus de chaque sorte). */
+  faults: FaultKind[];
+  /** Confort de bord : disque sur le gramophone (null = arrêté), poêle allumé, cafetière (0..1 prête). */
+  comfort: { music: ItemId | 'base' | null; stove: boolean; coffee: number };
   moored: { cityId: string; pier: number; yaw: number } | null;
   cargoSlots: (string | null)[];
   /** Grandeurs dérivées (pour l'affichage des instruments). */
@@ -112,6 +122,14 @@ export interface PlayerState {
   /** Dirigeable dont le joueur tient la barre (poste de pilotage), sinon null. */
   piloting: string | null;
   held: Held;
+  /** Inventaire : cases 0..4 = barre d'objets, 5..12 = sac. sel : case choisie (objet en main). */
+  inv: (ItemStack | null)[];
+  sel: number;
+  /** Satiété et hydratation (1 = repu / désaltéré, 0 = affamé / assoiffé). */
+  hunger: number;
+  thirst: number;
+  /** Réparation en cours (on garde l'œil sur la panne pendant dur secondes). */
+  task: { target: string; t: number; dur: number } | null;
   money: number;
   lastCity: string;
   focus: string | null;
@@ -119,7 +137,7 @@ export interface PlayerState {
   blackout: number;
   choke: number;
   /** Séquence scénarisée en cours (respawn, sommeil). */
-  sequence: { kind: 'respawn' | 'sleep' | 'wake'; t: number; reason: string } | null;
+  sequence: { kind: 'respawn' | 'sleep' | 'wake' | 'drydock'; t: number; reason: string } | null;
   /** Dernières lignes du carnet de bord (diégétique). */
   log: string[];
   /** Dernier retour d'une installation de quai (affiché sur son cadran). */
@@ -134,7 +152,7 @@ export interface NpcState {
   speed: number;
   visible: boolean;
   look: number; // graine d'apparence
-  role: 'docker' | 'citizen' | 'merchant';
+  role: 'docker' | 'citizen' | 'merchant' | 'child' | 'keeper' | 'worker' | 'wright' | 'crier' | 'idler';
   path: Vec3[];
   activity: string;
   idleUntil: number;
@@ -146,7 +164,9 @@ export type GameEventKind =
   /** Éclair (pos = point d'impact) ; strike = foudre sur un dirigeable. */
   | 'lightning' | 'strike' | 'gust'
   /** Refus d'une installation (sonnette sèche, deux coups). */
-  | 'deny';
+  | 'deny'
+  /** Faim / soif, manger / boire, réparation (cliquetis d'outil), réparation finie, panne. */
+  | 'growl' | 'gulp' | 'eat' | 'tool' | 'fixed' | 'fault';
 
 export interface GameEvent { kind: GameEventKind; pos: Vec3; tick: number }
 
