@@ -360,15 +360,6 @@ export class Game {
       }
     }
     this.lastEventTick = st.tick;
-    const hour = Math.floor(st.hours);
-    if (this.lastHour >= 0 && hour !== this.lastHour) {
-      const clockCity = conn.def.cities.find((c) => c.hasClock);
-      if (clockCity) {
-        const d = Math.hypot(clockCity.center.x - camPos.x, clockCity.center.z - camPos.z);
-        if (d < 600) this.audio.bells(hour % 12 || 12, d * 0.3);
-      }
-    }
-    this.lastHour = hour;
 
     // ----- ambiance sonore -----
     const myShip = st.ships[me.shipId];
@@ -586,7 +577,7 @@ export class Game {
       b.beginPath(); b.moveTo(lx + 40, 120); b.lineTo(lx + 32, 150); b.lineTo(lx + 40, 144); b.lineTo(lx + 48, 150); b.closePath(); b.fill();
       b.font = 'bold 14px Georgia'; b.fillText('N', lx + 35, 168);
       b.font = '9.5px Georgia';
-      ['Phares : chaque', 'ville a sa couleur', 'et son rythme :', '· éclat bref', '— éclat long', 'puis la nuit.', '', '○ livraison', '· ruines émergées', '■ colosses, flèches', '', 'Plafond : 250 m.', 'Au-dessus : givre,', 'air rare, vent fort.'].forEach((l, i) => b.fillText(l, lx, 188 + i * 13.5));
+      ['Phares : chaque', 'ville a sa couleur', 'et son rythme :', '· éclat bref', '— éclat long', 'puis la nuit.', '', '○ livraison', '· ruines émergées', '■ colosses, flèches', '', 'Plafond : 340 m.', 'Au-dessus : givre,', 'air rare, vent fort.'].forEach((l, i) => b.fillText(l, lx, 188 + i * 13.5));
       this.chartBase = c;
     }
     g.drawImage(this.chartBase, 0, 0);

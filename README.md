@@ -59,10 +59,12 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
 
 - **Démarrage à froid** : au réveil, le navire est entièrement éteint (foyer vide, chaudière
   froide, veilleuse éteinte, brûleurs et alternateur fermés). Pelletez 10–15 kg dans le foyer,
-  allumez, ouvrez le tirage, attendez la pression ; ouvrez l'alternateur ; allumez la veilleuse
+  allumez, attendez la pression (le tirage se règle seul) ; ouvrez l'alternateur ; allumez la veilleuse
   puis le brûleur régulateur pour chauffer le ballon avant de larguer les amarres.
-- **Chaufferie, deux circuits** : pelletez le charbon de la soute vers le foyer, réglez le
-  tirage, alimentez la chaudière avec l'injecteur. La chaudière est le **circuit primaire
+- **Chaufferie, deux circuits** : pelletez le charbon de la soute vers le foyer (40 kg au
+  plus dans le feu), alimentez la chaudière avec l'injecteur. Le **tirage est automatique** :
+  un petit **régulateur à boules** devant la chaudière tourne avec la vapeur, ses boules
+  s'écartent quand la pression monte et ferment le registre d'air, pour tenir **12 bar**. La chaudière est le **circuit primaire
   haute pression** (cadran « Haute pression », 0–20 bar, soupape à 15 bar) ; un thermomètre
   « Eau chaudière » donne la température de l'eau. Un **détendeur taré à 7 bar** remplit un
   **réservoir détendu** (cadran « Vapeur détendue », répété au pupitre sous le nom « Vapeur
@@ -70,7 +72,8 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   sert de tampon : la puissance reste constante tant qu'il est au-dessus de ~4,5 bar, et il
   tient plusieurs minutes si le feu faiblit. Surpression prolongée (> 17 bar) ou manque
   d'eau : la chaudière explose.
-- **Le dirigeable** : de la proue à la poupe, poste de pilotage (barre au centre, pupitre
+- **Le dirigeable** : de la proue à la poupe, poste de pilotage (barre au centre sur une
+  petite estrade qui dégage la vue au-dessus des cadrans, pupitre
   « ballon » à bâbord, pupitre « propulsion » à tribord, tableau d'instruments devant),
   pont de chargement, écoutille et escalier vers les quartiers (couchette, coffre, bureau
   et livre de bord), puis la chaufferie (soute, foyer, chaudière, alternateur, machine).
@@ -83,7 +86,7 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   l'inertie : la chauffe et le refroidissement mettent du temps à se faire sentir. La soupape vide l'air chaud pour descendre, le lest
   se vidange pour monter. Au-delà de 120 °C l'enveloppe s'abîme. La masse embarquée
   (charbon, eau, gaz, caisses) et la température de l'air (jour/nuit, altitude) comptent.
-- **Vapeur** : elle entraîne les hélices (régulateur + levier de marche) et un alternateur
+- **Vapeur** : elle entraîne les hélices (régulateur + levier de marche, voir Manœuvre) et un alternateur
   qui charge les accumulateurs : l'éclairage de bord s'éteint quand ils sont vides.
   Au-dessus de l'alternateur, un ampèremètre (+ = les accus se chargent, − = ils se vident)
   et un répétiteur des accus. Au foyer, un cadran « Charge » donne les kilos de charbon dans
@@ -100,15 +103,22 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   d'une quarantaine de flèches isolées (130 à 240 m) et d'épaves de dirigeables empalées au
   sommet des ruines. Dix villes perchées, de 2 à 10 km les unes des autres. Le ciel est
   profond, la brume sombre, et la vue porte à 5–6 km.
-- **Le plafond** : vers 250–330 m s'étend une couche de nuages trouée. Au-dessus de 210 m
-  l'air se raréfie (le ballon porte de moins en moins : vers 250 m il faut déjà ~110 °C),
+- **Le plafond** : vers 340–420 m s'étend une couche de nuages trouée. Au-dessus de 300 m
+  l'air se raréfie (le ballon porte de moins en moins),
   le courant d'altitude souffle fort et secoue ; dans les nuages on n'y voit plus rien et
   **le givre** charge l'enveloppe (jusqu'à 600 kg, il fond en redescendant, plus vite si le
   ballon est chaud). Les plus hauts colosses se perdent dans le plafond : il faut les
   contourner.
-- **Manœuvre** : le gouvernail est aidé par le souffle des hélices et des hélices de
-  manœuvre : barre à fond, le navire pivote presque sur place (un tour complet en moins
-  d'une minute à l'arrêt, plus vite hélices tournantes).
+- **Manœuvre** : le gouvernail n'agit que par le vent relatif : sans vitesse dans l'air, il
+  ne fait rien. Les grosses manœuvres se font avec les **deux nacelles moteur orientables**,
+  déportées sur des bras de part et d'autre de la poupe, qui pivotent jusqu'à 180° : le
+  levier de marche les oriente vers l'avant, en travers (neutre) ou vers l'arrière, et la
+  barre les braque en sens opposé (poussée différentielle). Marche au neutre, régulateur
+  ouvert et barre à fond : le navire pivote sur place (un tour en ~20 s). La machine tourne
+  toujours dans le même sens ; les nacelles mettent ~3 s à se retourner.
+- **Amarres** : à quai, le levier largue les amarres. En vol, l'enclencher le met en
+  attente : à ~5 m d'un poste libre (cap aligné, à faible vitesse), les amarres partent
+  seules. Un second coup le désenclenche.
 - **Villes** : chacune repose sur le sommet d'un ancien gratte-ciel (le « pied »), ceinturé
   d'acier, d'où partent des contreforts qui portent une plateforme bien plus large, en
   encorbellement. Chaque ville a son caractère (matériaux, toits, place, industries) :
@@ -174,8 +184,9 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   - la foudre cherche les navires haut perchés : enveloppe roussie, accus grillés.
   À bord : baromètre et anémomètre aux deux bouts du tableau, fanion de proue (vent
   apparent), bulletin dans le carnet de bord ; à quai, le baromètre est affiché à la réception.
-- **Monde vivant** : cycle jour/nuit (1 h de jeu = 1 min), habitants aux routines
-  (travail, taverne, retour chez soi), dirigeables marchands PNJ, réverbères, cloches.
+- **Monde vivant** : cycle jour/nuit (1 h de jeu = 2 min), habitants aux routines
+  (travail, taverne, retour chez soi), dirigeables marchands PNJ, réverbères. Les phares
+  ne s'allument qu'au crépuscule.
 
 ## Architecture
 

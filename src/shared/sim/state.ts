@@ -15,6 +15,7 @@ export interface ShipControls {
   burnerMain: number;   // gros brûleur 0..1 (coup de chauffe)
   ventValve: number;    // soupape du ballon (laisse fuir l'air chaud)
   ballastValve: number; // vidange du lest
+  mooringArmed?: boolean; // levier d'amarrage enclenché : amarre seul à l'approche d'un quai
   damper: number;       // registre d'air du foyer
   injector: number;     // eau d'alimentation -> chaudière
   alternator: number;   // vapeur -> alternateur
@@ -44,7 +45,8 @@ export interface ShipState {
   /** Circuit primaire (chaudière haute pression) ; reserve : vapeur stockée dans le réservoir
    *  secondaire détendu (kg), reserveP : sa pression (bar). */
   boiler: { water: number; temp: number; pressure: number; damage: number; safetyOpen: boolean; reserve: number; reserveP: number };
-  engine: { rpm: number; crank: number };
+  /** pods : orientation des deux nacelles (bâbord, tribord), 0 = poussée vers l'avant, π = vers l'arrière. */
+  engine: { rpm: number; crank: number; pods?: [number, number] };
   /** Ballon à air chaud : température intérieure (°C), réserve de gaz des brûleurs (kg), usure de l'enveloppe. */
   /** wet : eau de pluie retenue par l'enveloppe (kg) ; ice : givre pris dans le plafond nuageux (kg). */
   balloon: { temp: number; fuel: number; damage: number; heatKW: number; wet: number; ice: number };

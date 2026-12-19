@@ -1109,18 +1109,20 @@ export class CityView {
     for (const s of this.spinners) if (s.group.visible) s.obj.rotation.z = t * s.speed;
     // phares : chacun sa signature ; la lueur perce la brume mais pas les murs
     const tmp = new THREE.Vector3();
+    // de jour les phares restent éteints : ils s'allument au crépuscule
+    const dusk = Math.min(1, Math.max(0, (night - 0.2) / 0.3));
     for (const b of this.beacons) {
       const tt = (t + b.phase) % b.cycle;
       const on = b.on.some(([a, e]) => tt >= a && tt < e);
-      b.lamp.emissiveIntensity = on ? 4 : 0.1;
+      b.lamp.emissiveIntensity = on ? 4 * dusk : 0.05 * dusk;
       tmp.copy(b.pos).sub(cam);
       const d = tmp.length();
       const m = b.sprite.material as THREE.SpriteMaterial;
-      b.sprite.visible = on && d > 80;
+      b.sprite.visible = on && d > 80 && dusk > 0;
       // un peu en avant de la cage, pour qu'elle ne masque pas sa propre lueur
       b.sprite.position.copy(cam).addScaledVector(tmp, Math.min(d - 1.6, 11000) / Math.max(d, 1));
       m.depthTest = true;
-      m.opacity = (0.45 + 0.55 * night) * Math.min(1, (d - 80) / 400);
+      m.opacity = (0.45 + 0.55 * night) * dusk * Math.min(1, (d - 80) / 400);
       const sc = 0.05 + 0.03 * night;
       b.sprite.scale.set(sc, sc, 1);
     }

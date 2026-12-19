@@ -23,7 +23,7 @@ export const SHIP = {
   roofY: 2.6,
   envelope: { y: 12.5, z: 0, radius: 8, halfLength: 17 },
   burner: { x: 0, y: 3.9, z: -1.0 },
-  standPoint: { x: 0, y: 0, z: -6.45 },
+  standPoint: { x: 0, y: 0.3, z: -6.45 },
   dryMass: 6900,
   caps: { coal: 450, water: 700, ballast: 900, boilerWater: 400, fuel: 300 },
 };
@@ -108,7 +108,8 @@ function buildColliders(): BoxDef[] {
   out.push(box(-1.85, 0.5, -7.45, 0.8, 0.5, 0.25, 0.75));      // pupitre bâbord (ballon)
   out.push(box(1.85, 0.5, -7.45, 0.8, 0.5, 0.25, -0.75));      // pupitre tribord (propulsion)
   out.push(box(0, 1.25, -8.37, 1.15, 0.25, 0.03));             // tableau des instruments
-  out.push(box(0, 0.45, -7.3, 0.1, 0.45, 0.1));                // fût de la barre
+  out.push(box(0, 0.6, -7.3, 0.1, 0.6, 0.1));                  // fût de la barre (sur l'estrade)
+  out.push(box(0, 0.15, -6.65, 0.9, 0.15, 0.9));               // estrade du timonier
   out.push(box(0, SHIP.roofY + 0.05, -7.4, 2.9, 0.05, 1.95));   // toit
   // --- chaufferie ---
   out.push(box(0, 1.15, 6.6, 1.1, 1.15, 1.95));                // foyer + chaudière
@@ -160,7 +161,7 @@ const LEFT = { x: -1.85, z: -7.45, yaw: 0.75 }, RIGHT = { x: 1.85, z: -7.45, yaw
 const CONSOLE_PLAQUE = { down: 0.3, out: 0.21, w: 0.28 };
 
 export const SHIP_CONTROLS: ShipControlDef[] = [
-  { kind: 'helm', pos: { x: 0, y: 1.05, z: -7.3 }, facing: 0, radius: 0.34, label: 'BARRE', hint: 'E : prendre le poste', interaction: 'drag', axis: 'x', continuous: { key: 'rudder', min: -1, max: 1 }, model: 'helm', plaque: { down: 0.55, out: 0.11, w: 0.3 } },
+  { kind: 'helm', pos: { x: 0, y: 1.35, z: -7.3 }, facing: 0, radius: 0.34, label: 'BARRE', hint: 'E : prendre le poste', interaction: 'drag', axis: 'x', continuous: { key: 'rudder', min: -1, max: 1 }, model: 'helm', plaque: { down: 0.55, out: 0.11, w: 0.3 } },
   // pupitre bâbord : ballon
   { kind: 'pilotLight', pos: onConsole(LEFT.x, LEFT.z, LEFT.yaw, -0.6), facing: LEFT.yaw, radius: 0.12, label: 'VEILLEUSE', hint: 'Flamme pilote · gaz', interaction: 'click', model: 'switch', plaque: CONSOLE_PLAQUE },
   { kind: 'burnerReg', pos: onConsole(LEFT.x, LEFT.z, LEFT.yaw, -0.3, 1.15), facing: LEFT.yaw, radius: 0.14, label: 'BRÛLEUR RÉGUL.', hint: 'Chauffe douce · gaz', interaction: 'drag', axis: 'x', continuous: { key: 'burnerReg', min: 0, max: 1 }, model: 'wheel', plaque: CONSOLE_PLAQUE },
@@ -170,12 +171,11 @@ export const SHIP_CONTROLS: ShipControlDef[] = [
   // pupitre tribord : propulsion
   { kind: 'throttle', pos: onConsole(RIGHT.x, RIGHT.z, RIGHT.yaw, -0.6), facing: RIGHT.yaw, radius: 0.13, label: 'RÉGULATEUR', hint: 'Vapeur aux hélices', interaction: 'drag', axis: 'y', continuous: { key: 'throttle', min: 0, max: 1 }, model: 'lever', plaque: CONSOLE_PLAQUE },
   { kind: 'reverser', pos: onConsole(RIGHT.x, RIGHT.z, RIGHT.yaw, -0.3), facing: RIGHT.yaw, radius: 0.13, label: 'MARCHE', hint: 'Avant · Neutre · Arrière', interaction: 'drag', axis: 'y', model: 'lever', plaque: CONSOLE_PLAQUE },
-  { kind: 'mooring', pos: onConsole(RIGHT.x, RIGHT.z, RIGHT.yaw, 0.0), facing: RIGHT.yaw, radius: 0.13, label: 'AMARRES', hint: 'Près d\'un ponton, arrêté', interaction: 'click', model: 'lever', plaque: CONSOLE_PLAQUE },
+  { kind: 'mooring', pos: onConsole(RIGHT.x, RIGHT.z, RIGHT.yaw, 0.0), facing: RIGHT.yaw, radius: 0.13, label: 'AMARRES', hint: 'Enclencher : amarre seul à 5 m d\'un quai', interaction: 'click', model: 'lever', plaque: CONSOLE_PLAQUE },
   { kind: 'lights', pos: onConsole(RIGHT.x, RIGHT.z, RIGHT.yaw, 0.3), facing: RIGHT.yaw, radius: 0.12, label: 'ÉCLAIRAGE', hint: 'Lumières de bord', interaction: 'click', model: 'switch', plaque: CONSOLE_PLAQUE },
   { kind: 'whistle', pos: { x: 0.55, y: 2.05, z: -6.9 }, facing: 0, radius: 0.13, label: 'SIFFLET', hint: 'Tirer', interaction: 'click', model: 'cord', plaque: { down: -0.33, out: -0.02 } },
   // chaufferie (faces tournées vers l'avant du navire)
   { kind: 'furnace', pos: { x: 0, y: 0.75, z: 4.6 }, facing: Math.PI, radius: 0.32, label: 'FOYER', hint: 'Charbon · porte · allumer', interaction: 'click', model: 'none', plaque: { down: -0.48, out: 0.02 } },
-  { kind: 'damper', pos: { x: -0.8, y: 0.6, z: 4.55 }, facing: Math.PI, radius: 0.14, label: 'TIRAGE', hint: 'Air du foyer', interaction: 'drag', axis: 'y', continuous: { key: 'damper', min: 0, max: 1 }, model: 'lever', plaque: { down: 0.33, out: 0.08 } },
   { kind: 'injector', pos: { x: 0.8, y: 0.95, z: 4.5 }, facing: Math.PI, radius: 0.15, label: 'INJECTEUR', hint: 'Eau → chaudière', interaction: 'drag', axis: 'x', continuous: { key: 'injector', min: 0, max: 1 }, model: 'wheel', plaque: { down: 0.27, out: 0.14 } },
   { kind: 'coalBunker', pos: { x: -2.3, y: 1.2, z: 3.2 }, facing: Math.PI / 2, radius: 0.55, label: 'SOUTE À CHARBON', hint: 'Prendre une pelletée', interaction: 'click', model: 'none', plaque: { down: 0.55, out: 0.86 } },
   { kind: 'alternator', pos: { x: 2.35, y: 1.07, z: 3.2 }, facing: -Math.PI / 2, radius: 0.15, label: 'ALTERNATEUR', hint: 'Vapeur → électricité', interaction: 'drag', axis: 'x', continuous: { key: 'alternator', min: 0, max: 1 }, model: 'wheel', plaque: { down: 0.6, out: 0.57 } },
@@ -233,4 +233,4 @@ for (let z = -14; z <= 14; z += 4) {
 }
 
 /** Hélices (rendu + son). */
-export const SHIP_PROPS: Vec3[] = [{ x: -4.9, y: 0.6, z: 9.0 }, { x: 4.9, y: 0.6, z: 9.0 }];
+export const SHIP_PROPS: Vec3[] = [{ x: -5.4, y: 0.6, z: 9.0 }, { x: 5.4, y: 0.6, z: 9.0 }];

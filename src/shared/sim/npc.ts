@@ -292,7 +292,10 @@ export function stepAiShip(s: ShipState, world: WorldState, def: WorldDef, rng: 
     s.pos.x += wnd.x * 0.15 * DT; s.pos.z += wnd.z * 0.15 * DT; s.pos.y += wnd.y * 0.25 * DT;
     s.roll += turbulenceAt(world, s.pos) * 0.03 * Math.sin(world.tick * DT * 1.7 + s.pos.z) * DT;
   }
-  s.engine.rpm += ((firstLeg ? -0.4 : ai.speed / 14) - s.engine.rpm) * DT;
+  // la machine tourne toujours dans le même sens ; au départ les nacelles pivotent vers l'arrière
+  s.engine.rpm += ((firstLeg ? 0.4 : ai.speed / 14) - s.engine.rpm) * DT;
+  const podT = firstLeg ? Math.PI : 0, pods = (s.engine.pods ??= [0, 0]);
+  for (let i = 0; i < 2; i++) pods[i] += clamp(podT - pods[i], -1.1 * DT, 1.1 * DT);
   s.airspeed = ai.speed;
   s.roll += (clamp(-s.yawRate * 1.5, -0.08, 0.08) - s.roll) * DT;
   const reached = target.pass ? dh < 45 : dh < (last ? 0.6 : 8) && Math.abs(dy) < (last ? 0.6 : 4);

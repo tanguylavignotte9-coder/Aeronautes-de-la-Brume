@@ -34,6 +34,9 @@ export class ShipView {
   private controlAnim: { def: ShipControlDef; obj: THREE.Object3D }[] = [];
   private needles: Needle[] = [];
   private props: THREE.Object3D[] = [];
+  /** Nacelles orientables (bâbord, tribord). */
+  private pods: THREE.Group[] = [];
+  private governor?: { head: THREE.Group; arms: THREE.Group[]; collar: THREE.Object3D };
   private rudder = new THREE.Group();
   private coalPile: THREE.Mesh;
   private waterLevel: THREE.Mesh;
@@ -119,6 +122,11 @@ export class ShipView {
     const frame = boxMesh({ c: { x: 0, y: 1.25, z: -8.39 }, h: { x: 1.2, y: 0.29, z: 0.02 } }, M.brass); g.add(frame);
     const helmPost = find((b) => near(b.c.z, -7.3) && near(b.h.x, 0.1))[0];
     g.add(boxMesh(helmPost, M.darkWood));
+    // estrade du timonier : planches, nez de marche en laiton
+    const dais = find((b) => near(b.c.z, -6.65) && near(b.h.x, 0.9))[0];
+    g.add(boxMesh(dais, M.darkWood));
+    g.add(boxMesh({ c: { x: 0, y: 0.305, z: -5.76 }, h: { x: 0.92, y: 0.012, z: 0.03 } }, M.brass));
+    for (const sx of [-1, 1]) g.add(boxMesh({ c: { x: sx * 0.89, y: 0.305, z: -6.65 }, h: { x: 0.03, y: 0.012, z: 0.92 } }, M.brass));
     const roof = find((b) => near(b.c.y, SHIP.roofY + 0.05))[0];
     g.add(boxMesh(roof, M.copper));
     // montants et vitrage avant
@@ -360,18 +368,29 @@ export class ShipView {
       const rod = mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.8, 6), M.iron); rod.position.set(sx * 0.8, 0.3, 0); this.piston.add(rod);
     }
     this.piston.position.set(0, engine.c.y + engine.h.y + 0.7, engine.c.z); g.add(this.piston);
-    // arbres et hélices
+    // arbres, bras porteurs et nacelles orientables (pivot vertical, renvoi d'angle)
     for (const p of SHIP_PROPS) {
+      const sx = Math.sign(p.x);
       const len = Math.abs(p.x) - engine.h.x;
-      const shaftP = mesh(new THREE.CylinderGeometry(0.07, 0.07, len, 8), M.iron); shaftP.rotation.z = Math.PI / 2; shaftP.position.set(Math.sign(p.x) * (engine.h.x + len / 2), p.y, p.z); g.add(shaftP);
-      const strut = mesh(new THREE.BoxGeometry(0.12, 1.0, 0.25), M.iron); strut.position.set(p.x * 0.75, p.y - 0.5, p.z); g.add(strut);
-      const nacelle = mesh(new THREE.CylinderGeometry(0.35, 0.25, 1.4, 10), M.copper); nacelle.rotation.x = Math.PI / 2; nacelle.position.set(p.x, p.y, p.z - 0.3); g.add(nacelle);
+      const shaftP = mesh(new THREE.CylinderGeometry(0.07, 0.07, len, 8), M.iron); shaftP.rotation.z = Math.PI / 2; shaftP.position.set(sx * (engine.h.x + len / 2), p.y + 0.55, p.z); g.add(shaftP);
+      // bras en treillis depuis le flanc de la coque
+      const armLen = Math.abs(p.x) - 2.6;
+      for (const dz of [-0.35, 0.35]) {
+        const arm = mesh(new THREE.BoxGeometry(armLen, 0.14, 0.14), M.iron); arm.position.set(sx * (2.6 + armLen / 2), p.y + 0.55, p.z + dz); g.add(arm);
+        const brace = mesh(new THREE.BoxGeometry(armLen * 1.1, 0.1, 0.1), M.iron); brace.position.set(sx * (2.6 + armLen / 2), p.y - 0.1, p.z + dz); brace.rotation.z = sx * 0.42; g.add(brace);
+      }
+      // couronne d'orientation et carter du renvoi d'angle
+      const ring = mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.18, 14), M.brass); ring.position.set(p.x, p.y + 0.42, p.z); g.add(ring);
+      const pod = new THREE.Group(); pod.position.set(p.x, p.y, p.z); g.add(pod);
+      const gear = mesh(new THREE.SphereGeometry(0.36, 12, 8), M.blackIron); pod.add(gear);
+      const nacelle = mesh(new THREE.CylinderGeometry(0.35, 0.25, 1.3, 10), M.copper); nacelle.rotation.x = Math.PI / 2; nacelle.position.set(0, 0, 0.25); pod.add(nacelle);
+      const cone = mesh(new THREE.ConeGeometry(0.34, 0.5, 10), M.copper); cone.rotation.x = -Math.PI / 2; cone.position.set(0, 0, -0.6); pod.add(cone);
       const prop = new THREE.Group();
       for (let k = 0; k < 4; k++) {
         const bladeP = mesh(new THREE.BoxGeometry(0.28, 1.5, 0.05), M.darkWood); bladeP.position.y = 0.75; bladeP.rotation.y = 0.4;
         const arm = new THREE.Group(); arm.add(bladeP); arm.rotation.z = (k * Math.PI) / 2; prop.add(arm);
       }
-      prop.position.set(p.x, p.y, p.z + 0.5); g.add(prop); this.props.push(prop);
+      prop.position.set(0, 0, 1.0); pod.add(prop); this.props.push(prop); this.pods.push(pod);
     }
     // ampoule de la chaufferie
     const engBulb = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 6), this.bulbMat); engBulb.position.set(0, 2.45, 3.6); g.add(engBulb);
@@ -467,10 +486,32 @@ export class ShipView {
       g.add(mesh(new THREE.TubeGeometry(lp, 14, 0.055, 6, false), M.copper, false));
       smallPlate('RÉSERVOIR DÉTENDU', 'Détendeur taré à 7 bar', 1.78, 1.24, 5.83, AFT, 0.3);
     }
+    // régulateur à boules : il règle le registre d'air du foyer sur la pression (12 bar)
+    {
+      const gx = -0.95, gz = 4.38;
+      const base = mesh(new THREE.CylinderGeometry(0.14, 0.17, 0.06, 12), M.blackIron); base.position.set(gx, 0.03, gz); g.add(base);
+      const col = mesh(new THREE.CylinderGeometry(0.035, 0.045, 0.95, 8), M.blackIron); col.position.set(gx, 0.5, gz); g.add(col);
+      const cup = mesh(new THREE.CylinderGeometry(0.08, 0.06, 0.08, 10), M.brass); cup.position.set(gx, 0.99, gz); g.add(cup);
+      const head = new THREE.Group(); head.position.set(gx, 1.03, gz); g.add(head);
+      const spindle = mesh(new THREE.CylinderGeometry(0.016, 0.016, 0.46, 6), M.brass); spindle.position.y = 0.23; head.add(spindle);
+      const cap = mesh(new THREE.SphereGeometry(0.03, 8, 6), M.brass); cap.position.y = 0.47; head.add(cap);
+      const arms: THREE.Group[] = [];
+      for (const sx of [-1, 1]) {
+        const arm = new THREE.Group(); arm.position.y = 0.44; arm.userData.side = sx;
+        const rod = mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.24, 5), M.iron); rod.position.y = -0.12; arm.add(rod);
+        const ball = mesh(new THREE.SphereGeometry(0.05, 12, 8), M.brass); ball.position.y = -0.25; arm.add(ball);
+        head.add(arm); arms.push(arm);
+      }
+      const collar = mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.04, 10), M.brass); head.add(collar);
+      // tringle vers le registre du foyer
+      const link = mesh(new THREE.BoxGeometry(0.02, 0.02, 0.5), M.iron); link.position.set(gx + 0.12, 0.55, gz + 0.2); g.add(link);
+      smallPlate('RÉGULATEUR DE TIRAGE', 'À boules · taré à 12 bar', gx, 0.72, gz - 0.06, AFT, 0.26);
+      this.governor = { head, arms, collar };
+    }
     gauge('reservePressure', dialTexture('Vapeur détendue', 0, 10, 1, { red: 9, unit: 'bar · machine' }), (s) => s.boiler.reserveP ?? 0, 0, 10, AFT, 0.14);
     gauge('fireTemp', dialTexture('Foyer', 0, 1400, 200, { unit: '°C' }), (s) => s.fire.temp, 0, 1400, AFT, 0.15);
     // charge du foyer, niveau de la soute, électricité : chaque réserve a son cadran
-    gauge('furnaceLoad', dialTexture('Charge foyer', 0, 30, 5, { red: 24, unit: 'kg' }), (s) => s.fire.coal, 0, 30, AFT, 0.12);
+    gauge('furnaceLoad', dialTexture('Charge foyer', 0, 40, 5, { red: 34, unit: 'kg' }), (s) => s.fire.coal, 0, 40, AFT, 0.12);
     smallPlate('CHARGE', 'Charbon dans le foyer', -0.6, 1.82, 4.6, AFT, 0.26);
     const SIDE_L = Math.PI / 2, SIDE_R = -Math.PI / 2;
     {
@@ -517,6 +558,8 @@ export class ShipView {
     for (const o of this.controls.values()) dyn(o);
     for (const n of this.needles) dyn(n.obj);
     this.props.forEach(dyn);
+    this.pods.forEach(dyn);
+    dyn(this.governor?.head);
     [this.pennant, this.rudder, this.piston, this.coalPile, this.coalBed, this.waterLevel, this.furnaceDoor, this.chestLid, this.headingCard, this.envelope, burner, this.clockHands?.h, this.clockHands?.m].forEach(dyn);
     this.details = bakeStatic(g);
     for (const o of this.controls.values()) this.details.push(o);
@@ -537,6 +580,17 @@ export class ShipView {
     this.group.rotation.set(pose.pitch, pose.yaw, pose.roll, 'YXZ');
     const c = s.controls;
     for (const p of this.props) p.rotation.z += s.engine.rpm * dtReal * 18;
+    // l'hélice passe par l'extérieur : bâbord tourne d'un côté, tribord de l'autre
+    const pods = s.engine.pods ?? [0, 0];
+    this.pods.forEach((pod, i) => (pod.rotation.y = (i === 0 ? -1 : 1) * pods[i]));
+    // régulateur à boules : tourne avec la vapeur, les boules s'écartent avec la pression
+    if (this.governor) {
+      const P = Math.max(0, s.boiler.pressure);
+      this.governor.head.rotation.y += Math.sqrt(P) * 2.2 * dtReal;
+      const ang = 0.2 + 0.75 * Math.min(1, P / 15);
+      for (const a of this.governor.arms) a.rotation.z = a.userData.side * ang;
+      this.governor.collar.position.y = 0.44 - 0.27 * Math.cos(ang) * 0.9;
+    }
     this.rudder.rotation.y = -c.rudder * 0.5;
     // givre du plafond nuageux : l'enveloppe se couvre d'une croûte blanc-bleuté
     {
@@ -558,7 +612,7 @@ export class ShipView {
         case 'wheel': o.rotation.z = -v * Math.PI * 3; break;
         case 'lever':
           if (d.kind === 'reverser') v = (c.reverser + 1) / 2;
-          if (d.kind === 'mooring') v = s.moored ? 0 : 1;
+          if (d.kind === 'mooring') v = s.moored ? 0 : s.controls.mooringArmed ? 0.4 : 1;
           o.rotation.x = -(v - 0.5) * 1.3;
           break;
         case 'switch': {
@@ -851,7 +905,7 @@ function manualTexture(): THREE.CanvasTexture {
   const lines = [
     'AU RÉVEIL, TOUT EST FROID ET ÉTEINT :',
     '1. Pelleter 10–15 kg (soute → foyer), allumer.',
-    '2. Ouvrir le TIRAGE. Attendre 8 bar. INJECTEUR.',
+    '2. Le régulateur à boules règle le tirage.',
     '3. ALTERNATEUR un peu ouvert (ampèremètre +).',
     '4. VEILLEUSE, puis BRÛLEUR RÉGUL. : chauffer.',
     'LE GAZ : une seule réserve de bouteilles pour',
@@ -864,6 +918,8 @@ function manualTexture(): THREE.CanvasTexture {
     'réservoir détendu à 7 bar. La machine boit',
     'au réservoir : garder la H.P. au-dessus de 8.',
     'Eau chaudière < 210 °C. RÉGULATEUR + MARCHE.',
+    'Barre sans vitesse = rien : orienter les',
+    'nacelles (MARCHE au neutre + barre = pivot).',
     'COMMANDES : clic gauche = action simple ;',
     'vanne, levier : maintenir clic gauche et',
     'glisser, ou molette. Clic droit : longue-vue.',
@@ -871,7 +927,7 @@ function manualTexture(): THREE.CanvasTexture {
     '',
     'Ne descendez JAMAIS dans la brume. — A.',
   ];
-  lines.forEach((l, i) => g.fillText(l, 18, 60 + i * 22.5));
+  lines.forEach((l, i) => g.fillText(l, 18, 58 + i * 20.5));
   return texture;
 }
 

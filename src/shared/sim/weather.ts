@@ -113,7 +113,7 @@ export function turbulenceAt(w: WorldState, pos: Vec3): number {
   const W = w.weather;
   let k = 0.08 + W.cover * 0.15 + Math.max(0, W.windSpeed - 6) * 0.03;
   // remous du courant d'altitude, et brassage dans le plafond nuageux
-  k += smoothstep(180, 300, pos.y - FOG_TOP) * 0.45;
+  k += smoothstep(270, 390, pos.y - FOG_TOP) * 0.45;
   for (const c of W.cells) {
     const d = Math.hypot(pos.x - c.x, pos.z - c.z);
     k += c.power * (c.kind === 'storm' ? 0.9 : 0.35) * smoothstep(c.r * 1.3, c.r * 0.4, d);
@@ -129,9 +129,9 @@ export function turbulenceAt(w: WorldState, pos: Vec3): number {
 export function windAt(w: WorldState, pos: Vec3): Vec3 {
   const W = w.weather;
   const t = w.tick * DT;
-  const alt = clamp(pos.y - FOG_TOP, 0, 400);
+  const alt = clamp(pos.y - FOG_TOP, 0, 480);
   // au-dessus des cols, le courant d'altitude se lève : il souffle fort sous et dans le plafond
-  const jet = smoothstep(170, 300, alt);
+  const jet = smoothstep(260, 390, alt);
   const speed = W.windSpeed * (0.65 + alt / 300 * 0.9) + jet * (9 + W.windSpeed * 0.8);
   const dir = W.windDir + alt * 0.0026;
   const turb = turbulenceAt(w, pos);
@@ -152,7 +152,8 @@ export function windAt(w: WorldState, pos: Vec3): Vec3 {
     if (q < 0.35) y += c.power * storm * 4 * (1 - q / 0.35) * smoothstep(40, 160, alt);
     else if (q < 1) y -= c.power * (c.kind === 'storm' ? 2.8 : 1.2) * Math.sin(((q - 0.35) / 0.65) * Math.PI);
   }
-  return v3(x, y, z);
+  // le vent a été adouci de moitié partout
+  return v3(x * 0.5, y * 0.5, z * 0.5);
 }
 
 /** Correction de température ambiante due aux nuages et à la pluie (°C). */

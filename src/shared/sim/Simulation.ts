@@ -7,7 +7,7 @@ import type { CrateState, FacilityCode, GameEvent, PlayerState, ShipState, World
 import { generateWorld, type WorldDef } from './worldGen';
 import { PhysicsWorld, initPhysics } from './physicsWorld';
 import { SHIP, SHIP_CARGO_SLOTS, SHIP_CONTROLS, CRATE_SIZE, controlDef, type ShipControlDef } from './shipLayout';
-import { newShip, coldStart, ambientTemp, stepShipSystems, stepShipMotion, findBerth, BALLOON } from './airship';
+import { newShip, coldStart, ambientTemp, stepShipSystems, stepShipMotion, findBerth, BALLOON, FIRE_CAP } from './airship';
 import { stepEconomy, cityById, freeHubSlots, initMarket, marketDeliver, GAS_PRICE, WATER_PRICE } from './economy';
 import { spawnNpcs, stepNpcs, spawnAiShips, stepAiShip } from './npc';
 import { newWeather, stepWeather, type StormCell } from './weather';
@@ -132,6 +132,14 @@ export class Simulation {
       };
       stepShipSystems(s, ctx);
       stepShipMotion(s, ctx);
+      if (s.controls.mooringArmed && !s.moored) {
+        const b = findBerth(this.def, s, w, 5.5, 0.8, 3.5);
+        if (b) {
+          s.moored = b; s.controls.mooringArmed = false;
+          this.emit('moor', s.pos);
+          for (const p of Object.values(w.players)) if (p.onShip === s.id) { p.lastCity = b.cityId; this.log(p, `Amarré à ${cityById(this.def, b.cityId).name}.`); }
+        }
+      }
       if (s.boiler.damage >= 1) this.explode(s);
     }
     for (const s of Object.values(w.ships)) this.phys.setShipPose(s.id, s.pos, s.yaw);
@@ -251,7 +259,7 @@ export class Simulation {
       case 'exit': {
         p.piloting = null;
         // un pas en arrière de la barre
-        p.pos = localToWorld(v3(0, 0.05, -5.9), s.pos, s.yaw);
+        p.pos = localToWorld(v3(0, 0.35, -6.0), s.pos, s.yaw);
         this.phys.teleportPlayer(p.id, p.pos);
         c.blast = c.ventPull = c.ballastPull = false;
         this.emit('clank', s.pos);
@@ -426,17 +434,14 @@ export class Simulation {
         break;
       case 'mooring':
         if (s.moored) {
-          s.moored = null;
+          s.moored = null; c.mooringArmed = false;
           this.emit('unmoor', s.pos);
           this.log(p, 'Amarres larguées.');
         } else {
-          const b = findBerth(this.def, s, this.state);
-          if (b) {
-            s.moored = b;
-            p.lastCity = b.cityId;
-            this.emit('moor', s.pos);
-            this.log(p, `Amarré à ${cityById(this.def, b.cityId).name}.`);
-          } else this.emit('clank', s.pos);
+          // enclenché, le levier attend : les amarres partent seules à ~5 m d'un poste libre
+          c.mooringArmed = !c.mooringArmed;
+          this.emit('clank', localToWorld(d.pos, s.pos, s.yaw));
+          this.log(p, c.mooringArmed ? 'Amarrage enclenché : approchez un quai, les amarres partiront à 5 m.' : 'Amarrage désenclenché.');
         }
         break;
       case 'whistle': c.whistle = 1.4; break;
@@ -461,6 +466,7 @@ export class Simulation {
         break;
       case 'furnace':
         if (p.held.kind === 'coal') {
+          if (s.fire.coal + p.held.kg > FIRE_CAP + 0.5) { this.log(p, 'Le foyer est plein.'); this.emit('clank', localToWorld(d.pos, s.pos, s.yaw)); break; }
           s.fire.coal += p.held.kg;
           p.held = { kind: 'none' };
           this.emit('coalIn', localToWorld(d.pos, s.pos, s.yaw));

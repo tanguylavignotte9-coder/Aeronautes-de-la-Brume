@@ -7,6 +7,7 @@ export class Audio {
   private noise!: AudioBuffer;
   private loops: Record<string, { gain: GainNode; filter?: BiquadFilterNode; osc?: OscillatorNode[] }> = {};
   private chuffAcc = 0;
+  private chuffN = 0;
   private stepAcc = 0;
 
   start() {
@@ -23,7 +24,9 @@ export class Audio {
     this.loops.fire = this.noiseLoop('lowpass', 220, 1);
     this.loops.hiss = this.noiseLoop('highpass', 2500, 1);
     this.loops.fog = this.noiseLoop('lowpass', 120, 1);
-    this.loops.whistle = this.toneLoop([392, 466, 587]);
+    // sifflet de locomotive : accord grave à trois cloches + souffle de vapeur
+    this.loops.whistle = this.toneLoop([277, 330, 415, 554]);
+    this.loops.whistleAir = this.noiseLoop('bandpass', 1100, 1.5);
     this.loops.creak = this.noiseLoop('bandpass', 900, 8);
     this.loops.burner = this.noiseLoop('lowpass', 380, 0.8);
     this.loops.rain = this.noiseLoop('highpass', 1600, 0.4);
@@ -66,17 +69,26 @@ export class Audio {
     this.loops.wind.filter!.frequency.setTargetAtTime(240 + o.airspeed * 22, this.ctx.currentTime, 0.2);
     this.set('fire', o.fireK * (o.doorOpen ? 0.7 : 0.25) * att(o.distFurnace));
     this.set('hiss', o.safety ? 0.35 * att(o.distBoiler * 0.3) : 0);
-    this.set('whistle', o.whistle ? 0.25 : 0);
+    this.set('whistle', o.whistle ? 0.75 : 0);
+    this.set('whistleAir', o.whistle ? 0.35 : 0);
     this.set('fog', o.inFog ? 0.5 : 0);
     this.set('creak', Math.min(0.05, o.shipMotion * 0.01));
     this.set('burner', Math.min(0.9, o.burner * 0.9) * att(o.distBurner * 0.5));
     this.loops.burner.filter!.frequency.setTargetAtTime(260 + o.burner * 500, this.ctx.currentTime, 0.1);
-    // halètement de la machine
-    const rate = Math.abs(o.rpm) * 7;
+    // machine à vapeur double effet, deux cylindres : quatre coups d'échappement par tour de vilebrequin,
+    // le premier de chaque paire un peu plus appuyé, comme une locomotive. Le régime règle la cadence.
+    const rate = Math.abs(o.rpm) * 8.9;
     this.chuffAcc += rate * dt;
     if (this.chuffAcc >= 1) {
-      this.chuffAcc -= 1;
-      this.burst(0.09, 'bandpass', 500 + Math.random() * 200, 0.35 * att(o.distEngine * 0.6) * Math.min(1, Math.abs(o.rpm) + 0.2), 2);
+      this.chuffAcc = Math.min(this.chuffAcc - 1, 1);
+      const k = this.chuffN++ % 4;
+      const load = Math.min(1, Math.abs(o.rpm) * 0.8 + 0.25);
+      const v = (k % 2 === 0 ? 1 : 0.7) * load * att(o.distEngine * 0.45);
+      const dur = Math.max(0.07, Math.min(0.32, 1.1 / Math.max(rate, 1)));
+      this.chuff(dur, v);
+      // coup sourd de la bielle et du piston en bout de course
+      if (k % 2 === 0) this.tone(58 + Math.random() * 8, 0.12, 0.22 * v, 'sine');
+      if (k === 0) this.tone(160, 0.05, 0.06 * v, 'square', 500);
     }
     // pas
     if (o.walking) {
@@ -96,7 +108,6 @@ export class Audio {
       case 'valve': this.tone(700 + Math.random() * 200, 0.04, 0.04 * a, 'triangle'); break;
       case 'thud': this.burst(0.6, 'lowpass', 140, 0.9 * a, 1); this.tone(55, 0.6, 0.5 * a, 'sine'); break;
       case 'explosion': this.burst(2.5, 'lowpass', 300, 1.5 * a, 1); this.tone(40, 2, 0.9 * a, 'sine'); break;
-      case 'bell': this.tone(523, 2.0, 0.3 * a, 'sine'); this.tone(1046, 1.5, 0.1 * a, 'sine'); break;
       case 'crateUp': this.burst(0.2, 'lowpass', 500, 0.3 * a, 1); break;
       case 'crateDown': this.burst(0.25, 'lowpass', 300, 0.5 * a, 1); this.tone(90, 0.2, 0.3 * a, 'sine'); break;
       case 'moor': this.burst(0.8, 'bandpass', 700, 0.3 * a, 4); this.tone(180, 0.3, 0.2 * a, 'square', 600); break;
@@ -120,9 +131,20 @@ export class Audio {
     }
   }
 
-  /** Cloche d'une tour (n coups). */
-  bells(n: number, dist: number) {
-    for (let i = 0; i < n; i++) setTimeout(() => this.event('bell', dist), i * 1400);
+  /** Coup d'échappement : attaque franche, souffle grave puis sifflement de vapeur. */
+  private chuff(dur: number, vol: number) {
+    const ctx = this.ctx!;
+    if (vol < 0.002) return;
+    const t = ctx.currentTime;
+    for (const [type, freq, q, k] of [['lowpass', 520, 0.8, 0.75], ['bandpass', 1500, 0.9, 0.35]] as [BiquadFilterType, number, number, number][]) {
+      const src = ctx.createBufferSource(); src.buffer = this.noise;
+      const f = ctx.createBiquadFilter(); f.type = type; f.frequency.setValueAtTime(freq * 1.4, t); f.frequency.exponentialRampToValueAtTime(freq * 0.7, t + dur);
+      f.Q.value = q;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol * k, t + 0.012); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+      src.connect(f).connect(g).connect(this.master);
+      src.start(t, Math.random() * 1.5); src.stop(t + dur + 0.05);
+    }
   }
 
   private burst(dur: number, type: BiquadFilterType, freq: number, vol: number, q: number) {

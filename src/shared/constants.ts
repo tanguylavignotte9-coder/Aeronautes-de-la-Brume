@@ -6,7 +6,7 @@ export const GRAVITY = 9.81;
 /** Altitude (m) du sommet de la mer de brume toxique. */
 export const FOG_TOP = 0;
 /** Durée d'une journée de jeu en secondes réelles (1 h de jeu = 1 min). */
-export const DAY_LENGTH_S = 24 * 60;
+export const DAY_LENGTH_S = 24 * 120; // une heure de jeu = 2 minutes réelles
 export const START_HOUR = 6.5;
 
 export const PLAYER_RADIUS = 0.3;

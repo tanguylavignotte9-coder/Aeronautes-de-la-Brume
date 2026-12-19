@@ -1,7 +1,7 @@
 import { DT, FOG_TOP, GRAVITY } from '../constants';
 import { clamp, forwardOf, rightOf, localToWorld, vdot, wrapAngle, type Vec3, v3 } from '../math';
 import type { ShipState, WorldState, CrateState } from './state';
-import { SHIP, SHIP_HULL_SPHERES, SHIP_CARGO_SLOTS } from './shipLayout';
+import { SHIP, SHIP_HULL_SPHERES, SHIP_CARGO_SLOTS, SHIP_PROPS } from './shipLayout';
 import { type WorldDef, type PierDef, obstaclesNear } from './worldGen';
 import { CLOUD_BASE, CLOUD_TOP, THIN_AIR } from './altitude';
 import { windAt, rainAt, turbulenceAt, weatherTempOffset } from './weather';
@@ -19,6 +19,10 @@ import { windAt, rainAt, turbulenceAt, weatherTempOffset } from './weather';
 export const COAL_HEAT_KJ = 26000;
 const LATENT_KJ = 2100;
 const SAFETY_BAR = 15;
+/** Pression de consigne du régulateur à boules (bar). */
+export const GOVERNOR_BAR = 12;
+/** Charbon que peut contenir le foyer (kg). */
+export const FIRE_CAP = 39;
 /**
  * Réservoir secondaire de vapeur détendue : la chaudière (circuit primaire, haute pression,
  * qui peut varier de 6 à 15 bar) le remplit par un détendeur taré ; la machine, l'alternateur
@@ -36,9 +40,13 @@ export const RESERVE = {
 };
 
 /** Ballon : volume « effectif » (m³), capacité thermique (kJ/K), pertes (kW/K). */
+/** Poussée maximale des deux hélices réunies (N) et inertie en lacet (kg·m², ramenée). */
+export const PROP_THRUST = 12350;
+const YAW_INERTIA = 450000;
+
 export const BALLOON = {
   volume: 42000,
-  heatCap: 1430,
+  heatCap: 1716,
   loss: 7,
   ventLoss: 40,
   pilotKW: 30,
@@ -125,6 +133,13 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
   const c = s.controls;
   const dt = DT;
 
+  // ---------- Régulateur à boules ----------
+  // asservit le registre d'air du foyer à la pression : il ouvre sous 12 bar, ferme au-dessus
+  {
+    const want = clamp(0.55 + (GOVERNOR_BAR - s.boiler.pressure) * 0.3, 0.06, 1);
+    c.damper += (want - c.damper) * Math.min(1, dt * 0.5);
+  }
+
   // ---------- Foyer ----------
   const f = s.fire;
   let burn = 0;
@@ -165,7 +180,7 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
 
   // l'injecteur prend sa vapeur directement sur le primaire
   const injectorOn = c.injector > 0 && gauge > 1.2 && s.tanks.water > 0;
-  const feed = injectorOn ? Math.min(c.injector * 1.4, s.tanks.water / dt) : 0;
+  const feed = injectorOn ? Math.min(c.injector * 1.96, s.tanks.water / dt) : 0;
   const injectorSteam = injectorOn ? c.injector * 0.06 : 0;
   if (b.safetyOpen) { if (gauge < SAFETY_BAR - 0.8) b.safetyOpen = false; }
   else if (gauge > SAFETY_BAR) b.safetyOpen = true;
@@ -187,8 +202,21 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
 
   // ---------- Machine (alimentée par le réservoir détendu) ----------
   const enginePower = engineSteam > 0 ? clamp(c.throttle * (0.35 + 0.65 * secK) * 1.1, 0, 1.15) : 0;
-  const targetRpm = c.reverser === 0 ? 0 : enginePower * c.reverser;
+  // la machine tourne toujours dans le même sens : ce sont les nacelles qui orientent la poussée
+  const targetRpm = enginePower;
   s.engine.rpm += (targetRpm - s.engine.rpm) * dt * 0.6;
+  s.engine.rpm = Math.max(0, s.engine.rpm);
+  // nacelles orientables : la marche donne le sens (avant / arrière / neutre = nacelles en
+  // travers, poussées opposées), la barre crée une poussée différentielle pour pivoter
+  {
+    const base = c.reverser;
+    const want = [clamp(base + 2 * c.rudder, -1, 1), clamp(base - 2 * c.rudder, -1, 1)];
+    const pods = (s.engine.pods ??= [0, 0]);
+    for (let i = 0; i < 2; i++) {
+      const target = Math.acos(want[i]);
+      pods[i] += clamp(target - pods[i], -1.1 * dt, 1.1 * dt); // ~3 s pour un demi-tour
+    }
+  }
   s.engine.crank = (s.engine.crank + s.engine.rpm * dt * 14) % (Math.PI * 2);
 
   // ---------- Alternateur & éclairage ----------
@@ -283,12 +311,24 @@ export function stepShipMotion(s: ShipState, ctx: ShipStepCtx) {
   const vF = vdot(rel, fwd), vR = vdot(rel, right);
   s.airspeed = Math.hypot(vF, vR);
 
+  // poussée des deux nacelles (repère local : x tribord, z arrière), +30 %
   const prop = s.engine.rpm;
-  const thrust = 9500 * prop * Math.abs(prop) * (prop < 0 ? 0.6 : 1);
-  const dragF = -28 * vF * Math.abs(vF);
+  const T = (PROP_THRUST / 2) * prop * prop;
+  const pods = s.engine.pods ?? [0, 0];
+  let Fx = 0, Fz = 0, tau = 0;
+  for (let i = 0; i < 2; i++) {
+    const side = i === 0 ? -1 : 1, ph = pods[i];
+    // l'hélice pivote toujours par l'extérieur : en travers, chaque nacelle pousse vers la coque
+    const fx = -side * Math.sin(ph) * T, fz = -Math.cos(ph) * T;
+    const px = SHIP_PROPS[i].x, pz = SHIP_PROPS[i].z;
+    Fx += fx; Fz += fz;
+    tau += pz * fx - px * fz;
+  }
+  const thrust = -Fz; // composante vers l'avant
+  const dragF = -28 * vF * Math.abs(vF) * (vF < 0 ? 1.8 : 1); // poupe plus massive : on recule moins vite
   const dragR = -160 * vR * Math.abs(vR) - 120 * vR;
-  const fx = fwd.x * (thrust + dragF) + right.x * dragR;
-  const fz = fwd.z * (thrust + dragF) + right.z * dragR;
+  const fx = fwd.x * (thrust + dragF) + right.x * (dragR + Fx);
+  const fz = fwd.z * (thrust + dragF) + right.z * (dragR + Fx);
   // l'air qui monte ou descend entraîne le ballon (ascendances, rabattants)
   const fy = (s.lift - mass) * GRAVITY - 650 * rel.y * Math.abs(rel.y) - 300 * rel.y;
   const inertia = mass * 1.3; // masse ajoutée de l'air déplacé
@@ -297,13 +337,15 @@ export function stepShipMotion(s: ShipState, ctx: ShipStepCtx) {
   s.vel.y += (fy / inertiaY) * dt;
   s.vel.z += (fz / inertia) * dt;
 
-  // gouvernail : efficace avec la vitesse, et surtout grâce au souffle des hélices et aux
-  // hélices de manœuvre orientables : le navire peut pivoter presque sur place
-  const rudderEff = 0.0003 * vF * Math.abs(vF) + 0.06 + 0.075 * Math.abs(prop);
+  // gouvernail : il n'agit que par le vent relatif (aucun effet à l'arrêt dans l'air)
+  const rudderEff = 0.0003 * vF * Math.abs(vF);
   // effet girouette : les empennages ramènent le nez dans le vent relatif (rafales de travers)
-  const vane = 0.0016 * vR * Math.abs(vR) + 0.004 * vR;
-  const yawAcc = -s.controls.rudder * rudderEff - vane - s.yawRate * 0.5;
-  s.yawRate = clamp(s.yawRate + yawAcc * dt, -0.35, 0.35);
+  // en marche arrière les empennages travaillent à contre-flux : effet très atténué,
+  // sinon le navire chercherait à se retourner face au vent relatif
+  const vane = (0.0016 * vR * Math.abs(vR) + 0.004 * vR) * (vF >= 0 ? 1 : 0.15);
+  // couple des nacelles : yaw croissant = virage à bâbord
+  const yawAcc = -s.controls.rudder * rudderEff - vane + tau / YAW_INERTIA - s.yawRate * 0.5;
+  s.yawRate += yawAcc * dt;
   s.yaw = wrapAngle(s.yaw + s.yawRate * dt);
 
   s.pos.x += s.vel.x * dt; s.pos.y += s.vel.y * dt; s.pos.z += s.vel.z * dt;
@@ -313,7 +355,7 @@ export function stepShipMotion(s: ShipState, ctx: ShipStepCtx) {
   s.pitch += (clamp(-accF * 0.04 + s.vel.y * 0.006, -0.08, 0.08) - s.pitch) * dt * 1.5;
   const turb = turbulenceAt(ctx.world, s.pos);
   const t = ctx.world.tick * dt;
-  const shake = turb * (0.025 + Math.hypot(wind.x, wind.z) * 0.002);
+  const shake = turb * 0.5 * (0.025 + Math.hypot(wind.x, wind.z) * 0.002);
   s.roll += (clamp(s.yawRate * vF * 0.02 - vR * 0.01, -0.1, 0.1) + shake * Math.sin(t * 1.9 + s.pos.x * 0.01) - s.roll) * dt * 1.5;
   s.pitch += shake * 0.6 * Math.sin(t * 1.3 + 2) * dt * 1.5;
 
@@ -375,7 +417,7 @@ export function mooringPier(def: WorldDef, cityId: string, pier: number): PierDe
 }
 
 /** Poste d'amarrage atteignable par ce navire (proche et lent). */
-export function findBerth(def: WorldDef, s: ShipState, world: WorldState): { cityId: string; pier: number; yaw: number } | null {
+export function findBerth(def: WorldDef, s: ShipState, world: WorldState, maxD = 12, yawTol = 0.6, maxV = 3): { cityId: string; pier: number; yaw: number } | null {
   for (const c of def.cities) {
     for (let i = 0; i < c.piers.length; i++) {
       const p = c.piers[i];
@@ -383,9 +425,9 @@ export function findBerth(def: WorldDef, s: ShipState, world: WorldState): { cit
       const dy = Math.abs(p.berth.pos.y - s.pos.y);
       // les deux sens d'accostage sont possibles (proue vers la ville ou vers le large)
       const yaws = [p.berth.yaw, wrapAngle(p.berth.yaw + Math.PI)];
-      const yaw = yaws.find((y) => Math.abs(wrapAngle(y - s.yaw)) < 0.6);
+      const yaw = yaws.find((y) => Math.abs(wrapAngle(y - s.yaw)) < yawTol);
       const taken = Object.values(world.ships).some((o) => o !== s && o.moored?.cityId === c.id && o.moored.pier === i);
-      if (!taken && yaw !== undefined && d < 12 && dy < 5 && Math.hypot(s.vel.x, s.vel.z) < 3) return { cityId: c.id, pier: i, yaw };
+      if (!taken && yaw !== undefined && d < maxD && dy < 5 && Math.hypot(s.vel.x, s.vel.z) < maxV) return { cityId: c.id, pier: i, yaw };
     }
   }
   return null;
