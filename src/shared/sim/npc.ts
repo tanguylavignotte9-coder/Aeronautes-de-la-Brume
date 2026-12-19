@@ -1,5 +1,4 @@
 import { windAt, turbulenceAt } from './weather';
-import { valleyPath, valleyLength } from './terrain';
 import { marketDeliver } from './economy';
 import { DT } from '../constants';
 import { type Vec3, v3, vadd, vscale, yawFromDir, forwardOf, wrapAngle, clamp, rightOf } from '../math';
@@ -161,7 +160,30 @@ function workSpot(w: Poi, rng: Rng): Poi {
 /* Dirigeables marchands PNJ                                           */
 /* ------------------------------------------------------------------ */
 
-const CRUISE_ALT = 200;
+/** Altitude de croisière : au-dessus des ruines ordinaires (< 170 m), sous l'air rare. */
+const CRUISE_ALT = 185;
+
+/**
+ * Route au cap, détournée autour des cités mortes et des flèches (trop hautes pour être
+ * survolées) : on insère un point de passage sur le côté de chaque obstacle rencontré.
+ */
+export function planRoute(def: WorldDef, a: Vec3, b: Vec3, depth = 0): Vec3[] {
+  if (depth > 6) return [];
+  const dx = b.x - a.x, dz = b.z - a.z, L2 = dx * dx + dz * dz || 1;
+  let hit: { x: number; z: number; r: number } | null = null, ht = 2;
+  for (const t of def.tall) {
+    const u = ((t.x - a.x) * dx + (t.z - a.z) * dz) / L2;
+    if (u <= 0 || u >= 1) continue;
+    if (Math.hypot(a.x - t.x, a.z - t.z) < t.r + 60 || Math.hypot(b.x - t.x, b.z - t.z) < t.r + 60) continue; // ville de départ ou d'arrivée
+    const d = Math.hypot(a.x + dx * u - t.x, a.z + dz * u - t.z);
+    if (d < t.r + 90 && u < ht) { hit = t; ht = u; }
+  }
+  if (!hit) return [];
+  const L = Math.sqrt(L2), nx = -dz / L, nz = dx / L;
+  const side = (hit.x - a.x) * nx + (hit.z - a.z) * nz > 0 ? -1 : 1;
+  const w = v3(hit.x + nx * side * (hit.r + 220), CRUISE_ALT, hit.z + nz * side * (hit.r + 220));
+  return [...planRoute(def, a, w, depth + 1), w, ...planRoute(def, w, b, depth + 1)];
+}
 
 /** Premier ponton libre d'une ville (le ponton 0 de Haute-Cuivre est celui du joueur). */
 function freePier(world: WorldState, c: CityDef, self?: ShipState): number {
@@ -176,7 +198,7 @@ function freePier(world: WorldState, c: CityDef, self?: ShipState): number {
 /** Destination tirée au sort, les villes proches plus souvent que les lointaines. */
 export function pickDestination(def: WorldDef, from: CityDef, rng: Rng): CityDef {
   const opts = def.cities.filter((c) => c !== from);
-  const w = opts.map((c) => 1 / Math.max(1500, valleyLength(def.terrain, from.id, c.id)) ** 1.5);
+  const w = opts.map((c) => 1 / Math.max(1500, Math.hypot(c.center.x - from.center.x, c.center.z - from.center.z)));
   let r = rng.next() * w.reduce((a, b) => a + b, 0);
   for (let i = 0; i < opts.length; i++) { r -= w[i]; if (r <= 0) return opts[i]; }
   return opts[opts.length - 1];
@@ -185,7 +207,9 @@ export function pickDestination(def: WorldDef, from: CityDef, rng: Rng): CityDef
 export function spawnAiShips(world: WorldState, def: WorldDef) {
   const names = [['Le Goéland', 'vigie'], ['La Bastide', 'cendres'], ['Le Héron', 'cuivre'], ['La Mouette Grise', 'ondine'], ['Le Cormoran', 'haubans'],
     ['Le Fou de Bassan', 'vitriol'], ['Le Martinet', 'chancellerie'], ['La Pie-Grièche', 'helices'], ['Le Vanneau', 'rouille'], ['La Sterne', 'ecluse'],
-    ['Le Grand-Duc', 'cendres'], ['La Bergeronnette', 'haubans']] as const;
+    ['Le Grand-Duc', 'cendres'], ['La Bergeronnette', 'haubans'], ['Le Pétrel', 'cuivre'], ['La Chouette', 'vigie'], ['Le Courlis', 'ondine'],
+    ['La Grive', 'vitriol'], ['Le Milan', 'chancellerie'], ['La Huppe', 'helices'], ['Le Pluvier', 'rouille'], ['La Linotte', 'ecluse'],
+    ['Le Balbuzard', 'cendres'], ['La Fauvette', 'haubans'], ['Le Busard', 'cuivre'], ['La Tourterelle', 'ecluse']] as const;
   names.forEach(([name, home], k) => {
     const c = def.cities.find((cc) => cc.id === home)!;
     const pi = freePier(world, c);
@@ -194,7 +218,7 @@ export function spawnAiShips(world: WorldState, def: WorldDef) {
     const s = newShip(`ai-${k}`, name, pier.berth.pos, yaw, true);
     s.moored = { cityId: c.id, pier: pi, yaw };
     s.controls.lights = true; s.electric.lit = true;
-    s.ai = { state: 'docked', targetCity: home, targetPier: pi, waitUntil: world.hours + 0.6 + k * 1.1, path: [], speed: 0 };
+    s.ai = { state: 'docked', targetCity: home, targetPier: pi, waitUntil: world.hours + 0.3 + k * 0.35, path: [], speed: 0 };
     world.ships[s.id] = s;
   });
 }
@@ -214,16 +238,13 @@ export function stepAiShip(s: ShipState, world: WorldState, def: WorldDef, rng: 
     ai.targetPier = pi;
     const outward = vadd(s.pos, vscale(from.dir, 70));
     const approach = vadd(to.berth.pos, vscale(to.dir, 90));
-    // on suit les vallées entre les montagnes, sous le plafond nuageux
-    const valley = (valleyPath(def.terrain, here.id, dest.id) ?? []).filter((p) =>
-      Math.hypot(p.x - here.center.x, p.z - here.center.z) > here.half + 260 && Math.hypot(p.x - dest.center.x, p.z - dest.center.z) > dest.half + 260);
-    const climb = valley.length ? Math.max(valley[0].y, s.pos.y + 20) : CRUISE_ALT;
-    const arrive = valley.length ? Math.max(valley[valley.length - 1].y, to.berth.pos.y + 20) : CRUISE_ALT;
+    const leave = { ...outward, y: CRUISE_ALT }, reach = { ...approach, y: CRUISE_ALT };
+    const detour = planRoute(def, leave, reach);
     ai.path = [
       { ...outward, y: s.pos.y + 10 },
-      { ...outward, y: climb },
-      ...valley.map((p) => ({ ...p, pass: true })),
-      { ...approach, y: arrive },
+      leave,
+      ...detour.map((p) => ({ ...p, pass: true })),
+      reach,
       { ...approach, y: to.berth.pos.y + 2 },
       { ...to.berth.pos },
     ];

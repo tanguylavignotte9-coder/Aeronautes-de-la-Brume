@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import type { WorldDef, CityDef, TowerDef, HouseDef, SpanDef } from '../../shared/sim/worldGen';
+import type { WorldDef, CityDef, TowerDef, HouseDef, SpanDef, WreckDef } from '../../shared/sim/worldGen';
 import { PIER_GANGWAY, spanPoints } from '../../shared/sim/worldGen';
 import { addFacilityCabinet } from './FacilityBoard';
 import { rightOf, forwardOf } from '../../shared/math';
@@ -67,7 +67,7 @@ export class CityView {
   private plant = new THREE.MeshStandardMaterial({ color: 0x4a6634, roughness: 0.9 });
   private linen = new THREE.MeshStandardMaterial({ color: 0xc8bca0, roughness: 1, side: THREE.DoubleSide });
   private spinners: { obj: THREE.Object3D; speed: number; group: THREE.Group }[] = [];
-  private beacons: { sprite: THREE.Sprite; lamp: THREE.MeshStandardMaterial; pos: THREE.Vector3; flashes: number; phase: number }[] = [];
+  private beacons: { sprite: THREE.Sprite; lamp: THREE.MeshStandardMaterial; pos: THREE.Vector3; on: [number, number][]; cycle: number; phase: number }[] = [];
 
   constructor(def: WorldDef) {
     const M = mats();
@@ -93,12 +93,13 @@ export class CityView {
     const colMat = new THREE.MeshStandardMaterial({ map: facadeTextures(207, '#8c8679', 0).map, color: 0xdad2c4, roughness: 1 });
     const spanMat = new THREE.MeshStandardMaterial({ color: 0x4a3a30, roughness: 0.8, metalness: 0.4 });
     // ruines regroupées par tuiles de 2 km (masquées au-delà de la brume)
-    type Tile = { geos: THREE.BufferGeometry[]; cgeos: THREE.BufferGeometry[]; sgeos: THREE.BufferGeometry[]; x: number; z: number };
+    const rag = new THREE.MeshStandardMaterial({ color: 0x8a7c62, roughness: 1, side: THREE.DoubleSide });
+    type Tile = { geos: THREE.BufferGeometry[]; cgeos: THREE.BufferGeometry[]; sgeos: THREE.BufferGeometry[]; fgeos: THREE.BufferGeometry[]; x: number; z: number };
     const tiles = new Map<string, Tile>();
     const tileAt = (x: number, z: number) => {
       const k = `${Math.floor(x / 2000)},${Math.floor(z / 2000)}`;
       let t = tiles.get(k);
-      if (!t) tiles.set(k, (t = { geos: [], cgeos: [], sgeos: [], x: (Math.floor(x / 2000) + 0.5) * 2000, z: (Math.floor(z / 2000) + 0.5) * 2000 }));
+      if (!t) tiles.set(k, (t = { geos: [], cgeos: [], sgeos: [], fgeos: [], x: (Math.floor(x / 2000) + 0.5) * 2000, z: (Math.floor(z / 2000) + 0.5) * 2000 }));
       return t;
     };
     for (const r of def.ruins) {
@@ -107,8 +108,9 @@ export class CityView {
       (r.colossus ? t.cgeos : t.geos).push(...ruinGeosOf(r));
     }
     for (const sp of def.spans) tileAt((sp.a.x + sp.b.x) / 2, (sp.a.z + sp.b.z) / 2).sgeos.push(...spanGeosOf(sp));
+    for (const wk of def.wrecks) { const t = tileAt(wk.x, wk.z); const g = wreckGeosOf(wk); t.sgeos.push(...g.iron); t.fgeos.push(...g.cloth); }
     for (const t of tiles.values()) {
-      for (const [geos, m] of [[t.geos, ruinMat], [t.cgeos, colMat], [t.sgeos, spanMat]] as const) {
+      for (const [geos, m] of [[t.geos, ruinMat], [t.cgeos, colMat], [t.sgeos, spanMat], [t.fgeos, rag]] as const) {
         if (!geos.length) continue;
         const me = mesh(merge(geos), m, false);
         this.group.add(me);
@@ -127,7 +129,7 @@ export class CityView {
       this.group.add(this.cg);
       this.cityGroups.push({ group: this.cg, x: c.center.x, z: c.center.z, r: c.half + 140 });
       // phare : lanterne au sommet, et son éclat vu de loin
-      const lampMat = new THREE.MeshStandardMaterial({ color: 0x8a7a50, emissive: 0xffc070, emissiveIntensity: 0, roughness: 0.3 });
+      const lampMat = new THREE.MeshStandardMaterial({ color: 0x8a7a50, emissive: c.beaconColor, emissiveIntensity: 0, roughness: 0.3 });
       const b = c.beacon;
       const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.75, 12, 8), lampMat); lamp.position.set(b.x, b.y, b.z);
       const cage = new THREE.Mesh(new THREE.CylinderGeometry(0.95, 0.95, 1.6, 8, 1, true), mats().blackIron); cage.position.copy(lamp.position);
@@ -139,10 +141,15 @@ export class CityView {
         mast.position.set(b.x, b.y - 1.4, b.z);
         this.cg.add(mast);
       }
-      const sprite = new THREE.Sprite(glow.clone());
+      const sm = glow.clone(); sm.color.set(c.beaconColor);
+      const sprite = new THREE.Sprite(sm);
       sprite.renderOrder = 8;
       this.group.add(sprite);
-      this.beacons.push({ sprite, lamp: lampMat, pos: new THREE.Vector3(b.x, b.y, b.z), flashes: c.beaconFlashes, phase: (c.center.x * 0.37 + c.center.z * 0.11) % 3 });
+      // signature du phare : éclats brefs (·) et longs (—), puis la nuit
+      const on: [number, number][] = [];
+      let tt = 0;
+      for (const ch of c.beaconCode) { const len = ch === '—' ? 1.2 : 0.35; on.push([tt, tt + len]); tt += len + 0.55; }
+      this.beacons.push({ sprite, lamp: lampMat, pos: new THREE.Vector3(b.x, b.y, b.z), on, cycle: tt + 3.2, phase: (c.center.x * 0.37 + c.center.z * 0.11) % 3 });
     }
   }
   private lit!: (t: { map: THREE.Texture; emissive: THREE.Texture }, rough?: number) => THREE.MeshStandardMaterial;
@@ -1100,18 +1107,19 @@ export class CityView {
     for (const g of this.cityGroups) g.group.visible = Math.hypot(g.x - cam.x, g.z - cam.z) < VIS + g.r;
     for (const r of this.ruinTiles) r.mesh.visible = Math.hypot(r.x - cam.x, r.z - cam.z) < 7600;
     for (const s of this.spinners) if (s.group.visible) s.obj.rotation.z = t * s.speed;
-    // phares : n éclats puis une pause ; leur lueur perce la brume
+    // phares : chacun sa signature ; la lueur perce la brume mais pas les murs
     const tmp = new THREE.Vector3();
     for (const b of this.beacons) {
-      const cycle = 2.2 + b.flashes * 0.8, tt = (t + b.phase) % cycle;
-      const on = Math.floor(tt / 0.8) < b.flashes && tt % 0.8 < 0.42;
+      const tt = (t + b.phase) % b.cycle;
+      const on = b.on.some(([a, e]) => tt >= a && tt < e);
       b.lamp.emissiveIntensity = on ? 4 : 0.1;
       tmp.copy(b.pos).sub(cam);
       const d = tmp.length();
       const m = b.sprite.material as THREE.SpriteMaterial;
       b.sprite.visible = on && d > 80;
-      b.sprite.position.copy(cam).addScaledVector(tmp, Math.min(d, 5000) / Math.max(d, 1));
-      m.depthTest = d < 1500;
+      // un peu en avant de la cage, pour qu'elle ne masque pas sa propre lueur
+      b.sprite.position.copy(cam).addScaledVector(tmp, Math.min(d - 1.6, 11000) / Math.max(d, 1));
+      m.depthTest = true;
       m.opacity = (0.45 + 0.55 * night) * Math.min(1, (d - 80) / 400);
       const sc = 0.05 + 0.03 * night;
       b.sprite.scale.set(sc, sc, 1);
@@ -1172,6 +1180,37 @@ function ruinGeosOf(t: TowerDef): THREE.BufferGeometry[] {
     out.push(placed(worldBox(t.w + 0.3, 0.6, t.d + 0.3, 6), t.x, t.top - rng.range(4, 12), t.z));
   }
   return out;
+}
+
+/** Épave de dirigeable : membrures de l'enveloppe, lambeaux de toile, gondole éventrée. */
+function wreckGeosOf(wk: WreckDef): { iron: THREE.BufferGeometry[]; cloth: THREE.BufferGeometry[] } {
+  const iron: THREE.BufferGeometry[] = [], cloth: THREE.BufferGeometry[] = [];
+  const rng = new Rng(wk.seed);
+  const m = new THREE.Matrix4().makeRotationY(wk.yaw).multiply(new THREE.Matrix4().makeRotationZ(wk.tilt)).multiply(new THREE.Matrix4().makeRotationX(rng.range(-0.25, 0.25)));
+  m.setPosition(wk.x, wk.y, wk.z);
+  const add = (list: THREE.BufferGeometry[], g: THREE.BufferGeometry) => { g.applyMatrix4(m); list.push(g); };
+  const len = rng.range(18, 26), R = rng.range(4.5, 6);
+  // membrures : couples circulaires le long de la quille, certains brisés
+  for (let k = 0; k <= 6; k++) {
+    const z = -len / 2 + (k / 6) * len;
+    const r = R * Math.sqrt(Math.max(0.05, 1 - (z / (len / 2)) ** 2));
+    const arc = rng.chance(0.4) ? rng.range(Math.PI * 0.8, Math.PI * 1.5) : Math.PI * 2;
+    const g = new THREE.TorusGeometry(r, 0.14, 4, 14, arc);
+    g.rotateZ(rng.range(0, Math.PI * 2)); g.translate(0, 5 + R * 0.4, z);
+    add(iron, g);
+  }
+  const keel = worldBox(0.3, 0.3, len, 2); keel.translate(0, 5 + R * 0.4 - R, 0); add(iron, keel);
+  // lambeaux d'enveloppe sur une partie de la carcasse
+  const skin = new THREE.SphereGeometry(R, 12, 8, rng.range(0, 3), rng.range(1.5, 3), rng.range(0.2, 0.8), rng.range(0.8, 1.6));
+  skin.scale(1, 1, len / 2 / R); skin.translate(0, 5 + R * 0.4, 0); add(cloth, skin);
+  // gondole éventrée, posée de travers sur la ruine
+  const gon = worldBox(3.2, 2.4, len * 0.45, 3); gon.translate(0, 1.2, rng.range(-2, 2)); add(iron, gon);
+  // haubans qui pendent
+  for (let k = 0; k < 4; k++) {
+    const ln = rng.range(4, 10);
+    const c = new THREE.CylinderGeometry(0.05, 0.05, ln, 4); c.translate(rng.range(-R, R), 5 - ln / 2, rng.range(-len / 3, len / 3)); add(iron, c);
+  }
+  return { iron, cloth };
 }
 
 /** Passerelle suspendue (tablier, garde-corps, trous) ou câble pendant entre deux colosses. */

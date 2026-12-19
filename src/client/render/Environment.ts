@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { FOG_TOP } from '../../shared/constants';
 import { fogNoiseTexture } from './textures';
 import { smoothstep } from '../../shared/math';
-import { CLOUD_BASE, CLOUD_TOP } from '../../shared/sim/terrain';
+import { CLOUD_BASE, CLOUD_TOP } from '../../shared/sim/altitude';
 
 /** Ciel, soleil/lune, éclairage global et mer de brume, pilotés par l'heure. */
 export class Environment {

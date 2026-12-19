@@ -59,11 +59,11 @@ export class Audio {
   update(dt: number, o: { airspeed: number; altitudeWind: number; fireK: number; doorOpen: boolean; distFurnace: number; safety: boolean; distBoiler: number; whistle: boolean; rpm: number; distEngine: number; inFog: boolean; walking: boolean; running: boolean; shipMotion: number; burner: number; distBurner: number; rain: number; shelter: number; gust: number }) {
     if (!this.ctx) return;
     const att = (d: number) => 1 / (1 + d * d * 0.02);
-    this.set('wind', Math.min(0.6, 0.04 + o.altitudeWind * 0.02 + o.airspeed * 0.018 + o.gust * 0.25));
+    this.set('wind', Math.min(0.22, 0.015 + o.altitudeWind * 0.007 + o.airspeed * 0.007 + o.gust * 0.09));
     // pluie : ruissellement dehors, crépitement sur le toit à l'abri
     this.set('rain', o.rain * (0.3 - o.shelter * 0.2));
     this.set('roof', o.rain * o.shelter * 0.25);
-    this.loops.wind.filter!.frequency.setTargetAtTime(300 + o.airspeed * 40, this.ctx.currentTime, 0.2);
+    this.loops.wind.filter!.frequency.setTargetAtTime(240 + o.airspeed * 22, this.ctx.currentTime, 0.2);
     this.set('fire', o.fireK * (o.doorOpen ? 0.7 : 0.25) * att(o.distFurnace));
     this.set('hiss', o.safety ? 0.35 * att(o.distBoiler * 0.3) : 0);
     this.set('whistle', o.whistle ? 0.25 : 0);

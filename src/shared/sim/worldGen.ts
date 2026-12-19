@@ -2,7 +2,6 @@ import { Rng } from '../rng';
 import type { GoodCat } from './market';
 import { type AABB, type Vec3, forwardOf, rightOf, yawFromDir, vadd, vscale, v3 } from '../math';
 import { WORLD_SEED } from '../constants';
-import { type Terrain, buildTerrain, terrainHeight } from './terrain';
 
 /**
  * Monde statique, généré de façon déterministe à partir d'une graine :
@@ -23,6 +22,8 @@ const KIND_DIMS: Partial<Record<HouseKind, { w: number; d: number; h: number; ov
 
 export interface HouseDef { x: number; z: number; w: number; d: number; h: number; kind: HouseKind; door: Vec3; doorYaw: number; seed: number }
 export interface TowerDef { x: number; z: number; w: number; d: number; top: number; bottom: number; seed: number; ruined: boolean; colossus?: boolean; tier?: number }
+/** Épave : gondole et carcasse d'enveloppe accrochées au sommet d'une ruine. */
+export interface WreckDef { x: number; y: number; z: number; yaw: number; tilt: number; seed: number }
 /** Passerelle effondrée ou câble tendu entre deux colosses (obstacle de vol). */
 export interface SpanDef { a: Vec3; b: Vec3; w: number; h: number; kind: 'bridge' | 'cable'; sag: number }
 export interface PierDef {
@@ -91,9 +92,11 @@ export interface CityDef {
   stacks: Vec3[];
   coalPrice: number;
   hasClock: boolean;
-  /** Feu de signalisation (phare) au sommet du point le plus haut, et son rythme (nombre d'éclats). */
+  /** Feu de signalisation (phare) au sommet du point le plus haut, son code (· bref, — long) et sa couleur. */
   beacon: Vec3;
-  beaconFlashes: number;
+  beaconCode: string;
+  beaconColor: number;
+  beaconColorName: string;
   /** Tour d'ancrage des haubans (Les Haubans) : ruine voisine reliée à la plateforme. */
   anchor?: TowerDef;
   /** Cale sèche suspendue sous un bord de la plateforme (chantier aéronaval). */
@@ -105,12 +108,32 @@ export interface WorldDef {
   cities: CityDef[];
   ruins: TowerDef[];
   spans: SpanDef[];
-  terrain: Terrain;
+  /** Épaves de dirigeables empalées sur des ruines (décor). */
+  wrecks: WreckDef[];
+  /** Hautes structures que les marchands contournent (cercles au sol). */
+  tall: { x: number; z: number; r: number }[];
   /** Boîtes solides (pour les collisions des dirigeables). */
   obstacles: AABB[];
   /** Index spatial des obstacles (cases de GRID_SIZE m) : clé "i,j" -> indices dans obstacles. */
   grid: Record<string, number[]>;
 }
+
+/**
+ * Signature de chaque phare : une suite d'éclats brefs (·) et longs (—), puis une longue
+ * nuit, dans une couleur. Aucune ville n'a la même : on les reconnaît de loin.
+ */
+export const BEACONS: Record<string, { code: string; color: number; name: string }> = {
+  cuivre: { code: '·—', color: 0xffb050, name: 'ambre' },
+  vigie: { code: '·', color: 0xfff4e0, name: 'blanc' },
+  cendres: { code: '···', color: 0xff5a3a, name: 'rouge' },
+  ondine: { code: '—·', color: 0x70ffa0, name: 'vert' },
+  haubans: { code: '··—', color: 0xffb050, name: 'ambre' },
+  vitriol: { code: '——', color: 0x70ffa0, name: 'vert' },
+  chancellerie: { code: '—··', color: 0xfff4e0, name: 'blanc' },
+  helices: { code: '··', color: 0xff5a3a, name: 'rouge' },
+  rouille: { code: '—', color: 0xff5a3a, name: 'rouge' },
+  ecluse: { code: '·——', color: 0xfff4e0, name: 'blanc' },
+};
 
 export const GRID_SIZE = 250;
 /** Indices des obstacles dont la case touche le disque (x, z, r). */
@@ -293,72 +316,80 @@ export function generateWorld(seed = WORLD_SEED): WorldDef {
   const cities: CityDef[] = CITY_SPECS.map((s) => generateCity(rng, s));
   const ruins: TowerDef[] = [];
   const reach = (c: CityDef) => c.half + PORT_DEPTH + PIER_LENGTH;
-  const terrain = buildTerrain(seed, cities.map((c) => ({ id: c.id, x: c.center.x, z: c.center.z, y: c.center.y, r: reach(c) })));
-  const ground = (x: number, z: number) => terrainHeight(terrain, x, z);
   const free = (x: number, z: number, w: number, margin = 120) =>
     !cities.some((c) => Math.hypot(c.center.x - x, c.center.z - z) < reach(c) + margin + w);
-  /** Distance à la vallée-couloir la plus proche (les colosses s'en tiennent à l'écart). */
-  const routeDist = (x: number, z: number) => {
-    let d = Infinity;
-    for (const r of terrain.routes) for (let k = 0; k + 1 < r.pts.length; k++) {
-      const p = r.pts[k], q = r.pts[k + 1];
-      const dx = q.x - p.x, dz = q.z - p.z, l2 = dx * dx + dz * dz || 1;
-      const t = Math.min(1, Math.max(0, ((x - p.x) * dx + (z - p.z) * dz) / l2));
-      d = Math.min(d, Math.hypot(x - p.x - dx * t, z - p.z - dz * t));
-    }
-    return d;
-  };
   const overlaps = (x: number, z: number, w: number, d: number, gap = 4) =>
     ruins.some((r) => Math.abs(r.x - x) < (r.w + w) / 2 + gap && Math.abs(r.z - z) < (r.d + d) / 2 + gap);
+  const tall: WorldDef['tall'] = [];
   // anciens quartiers : amas de gratte-ciel noyés, plus quelques tours isolées
   const clusters: { x: number; z: number; r: number; n: number; tall: number }[] = [];
-  for (let k = 0; k < 34; k++) clusters.push({ x: rng.range(-WORLD_HALF + 600, WORLD_HALF - 600), z: rng.range(-WORLD_HALF + 600, WORLD_HALF - 600), r: rng.range(250, 700), n: rng.int(25, 60), tall: rng.range(0.25, 0.6) });
+  for (let k = 0; k < 40; k++) clusters.push({ x: rng.range(-WORLD_HALF + 600, WORLD_HALF - 600), z: rng.range(-WORLD_HALF + 600, WORLD_HALF - 600), r: rng.range(250, 700), n: rng.int(25, 60), tall: rng.range(0.3, 0.65) });
   // autour de chaque ville aussi (la ville est le dernier gratte-ciel debout de son quartier)
   for (const c of cities) clusters.push({ x: c.center.x, z: c.center.z, r: 520, n: 30, tall: 0.4 });
-  const place = (x: number, z: number, tall: number) => {
+  const place = (x: number, z: number, tallK: number) => {
     const w = rng.range(14, 34), d = rng.range(14, 34);
     if (!free(x, z, Math.max(w, d))) return;
     if (overlaps(x, z, w, d)) return;
-    const high = rng.chance(tall);
-    let top = high ? rng.range(20, 120) * (rng.chance(0.2) ? 1.4 : 1) : rng.range(-30, 12);
-    // les couloirs restent praticables à l'altitude de croisière (130 m)
-    if (top > 95 && routeDist(x, z) < 160) top = rng.range(20, 95);
-    const g = ground(x, z);
-    if (g > top - 8) return; // englouti par la montagne
-    ruins.push({ x, z, w, d, top, bottom: Math.max(-260, g - 10), seed: rng.int(0, 1e9), ruined: true });
+    const high = rng.chance(tallK);
+    // les ruines ordinaires restent sous 170 m : les marchands croisent à 185 m
+    const top = high ? Math.min(165, rng.range(20, 120) * (rng.chance(0.25) ? 1.4 : 1)) : rng.range(-30, 12);
+    ruins.push({ x, z, w, d, top, bottom: -260, seed: rng.int(0, 1e9), ruined: true });
   };
   for (const cl of clusters) for (let i = 0; i < cl.n; i++) {
     const a = rng.range(0, Math.PI * 2), rr = cl.r * Math.sqrt(rng.next());
     place(cl.x + Math.cos(a) * rr, cl.z + Math.sin(a) * rr, cl.tall);
   }
-  for (let i = 0; i < 400; i++) place(rng.range(-WORLD_HALF, WORLD_HALF), rng.range(-WORLD_HALF, WORLD_HALF), 0.3);
+  for (let i = 0; i < 450; i++) place(rng.range(-WORLD_HALF, WORLD_HALF), rng.range(-WORLD_HALF, WORLD_HALF), 0.35);
 
-  // cités mortes : colosses de l'ancien monde, 150 à 360 m, reliés de passerelles et de câbles
+  /** Colosse à gradins de l'ancien monde, coiffé d'une flèche. */
+  const colossus = (x: number, z: number, w: number, d: number, top: number): TowerDef[] => {
+    const sd = rng.int(0, 1e9);
+    const tiers: TowerDef[] = [];
+    const cuts = [-260, top * rng.range(0.45, 0.6), top * rng.range(0.75, 0.88), top];
+    for (let t = 0; t < 3; t++) {
+      const k2 = 1 - t * 0.22;
+      tiers.push({ x, z, w: w * k2, d: d * k2, bottom: cuts[t], top: cuts[t + 1], seed: sd + t, ruined: true, colossus: true, tier: t });
+    }
+    ruins.push(...tiers);
+    return tiers;
+  };
+  // cités mortes : colosses de 150 à 360 m, reliés de passerelles et de câbles
   const spans: SpanDef[] = [];
   const colossi: TowerDef[][] = [];
-  for (let k = 0, tries = 0; k < 9 && tries < 400; tries++) {
-    const cx = rng.range(-WORLD_HALF + 1200, WORLD_HALF - 1200), cz = rng.range(-WORLD_HALF + 1200, WORLD_HALF - 1200);
-    if (!free(cx, cz, 0, 900) || routeDist(cx, cz) < 650 || ground(cx, cz) > 60) continue;
+  for (let k = 0, tries = 0; k < 14 && tries < 600; tries++) {
+    const cx = rng.range(-WORLD_HALF + 1000, WORLD_HALF - 1000), cz = rng.range(-WORLD_HALF + 1000, WORLD_HALF - 1000);
+    if (!free(cx, cz, 0, 900) || tall.some((t) => Math.hypot(t.x - cx, t.z - cz) < t.r + 1200)) continue;
     k++;
-    const n = rng.int(5, 10);
+    const n = rng.int(5, 11);
+    let rMax = 0;
     for (let i = 0, t2 = 0; i < n && t2 < 60; t2++) {
-      const a = rng.range(0, Math.PI * 2), rr = rng.range(0, 380);
+      const a = rng.range(0, Math.PI * 2), rr = rng.range(0, 400);
       const x = cx + Math.cos(a) * rr, z = cz + Math.sin(a) * rr;
       const w = rng.range(38, 64), d = rng.range(38, 64);
-      const g = ground(x, z);
-      if (routeDist(x, z) < 330 || g > 40 || overlaps(x, z, w + 20, d + 20, 10)) continue;
+      if (overlaps(x, z, w + 20, d + 20, 10)) continue;
       i++;
-      const top = rng.range(150, 360), sd = rng.int(0, 1e9);
-      // trois gradins de plus en plus étroits, coiffés d'une flèche
-      const tiers: TowerDef[] = [];
-      const cuts = [g - 10, top * rng.range(0.45, 0.6), top * rng.range(0.75, 0.88), top];
-      for (let t = 0; t < 3; t++) {
-        const k2 = 1 - t * 0.22;
-        tiers.push({ x, z, w: w * k2, d: d * k2, bottom: Math.max(-260, cuts[t]), top: cuts[t + 1], seed: sd + t, ruined: true, colossus: true, tier: t });
-      }
-      ruins.push(...tiers);
-      colossi.push(tiers);
+      colossi.push(colossus(x, z, w, d, rng.range(150, 360)));
+      rMax = Math.max(rMax, rr + Math.max(w, d));
     }
+    tall.push({ x: cx, z: cz, r: rMax + 40 });
+  }
+  // flèches isolées : tours élancées de 130 à 240 m, repères et écueils en pleine brume
+  for (let k = 0, tries = 0; k < 45 && tries < 900; tries++) {
+    const x = rng.range(-WORLD_HALF + 300, WORLD_HALF - 300), z = rng.range(-WORLD_HALF + 300, WORLD_HALF - 300);
+    const w = rng.range(20, 32), d = rng.range(20, 32);
+    if (!free(x, z, w, 400) || overlaps(x, z, w + 30, d + 30, 10) || tall.some((t) => Math.hypot(t.x - x, t.z - z) < t.r + 150)) continue;
+    k++;
+    colossus(x, z, w, d, rng.range(130, 240));
+    tall.push({ x, z, r: Math.max(w, d) + 30 });
+  }
+  // les autres villes aussi se contournent (flèches, phares)
+  for (const c of cities) tall.push({ x: c.center.x, z: c.center.z, r: reach(c) + 40 });
+  // épaves de dirigeables empalées sur des ruines émergées
+  const wrecks: WreckDef[] = [];
+  const perches = ruins.filter((r) => !r.colossus && r.top > 30 && r.top < 150);
+  for (let k = 0; k < 28 && perches.length; k++) {
+    const r = perches.splice(rng.int(0, perches.length - 1), 1)[0];
+    wrecks.push({ x: r.x + rng.range(-r.w / 4, r.w / 4), y: r.top + 2, z: r.z + rng.range(-r.d / 4, r.d / 4), yaw: rng.range(0, Math.PI * 2), tilt: rng.range(-0.45, 0.45), seed: rng.int(0, 1e9) });
   }
   // passerelles et câbles entre voisins
   for (let i = 0; i < colossi.length; i++) for (let j = i + 1; j < colossi.length; j++) {
@@ -395,6 +426,7 @@ export function generateWorld(seed = WORLD_SEED): WorldDef {
   /** Les ruines déchiquetées dépassent un peu de leur sommet. */
   const towerBox = (t: TowerDef, over = 0): AABB => ({ min: v3(t.x - t.w / 2, t.bottom, t.z - t.d / 2), max: v3(t.x + t.w / 2, t.top + over, t.z + t.d / 2) });
   for (const r of ruins) if (r.top > -20) obstacles.push(towerBox(r, r.colossus ? (r.tier === 2 ? 18 : 3) : 6));
+  for (const wk of wrecks) obstacles.push({ min: v3(wk.x - 14, wk.y - 4, wk.z - 14), max: v3(wk.x + 14, wk.y + 14, wk.z + 14) });
   for (const sp of spans) for (const p of spanPoints(sp, 8)) obstacles.push({ min: v3(p.x - sp.w / 2 - 1, p.y - sp.h / 2 - 1, p.z - sp.w / 2 - 1), max: v3(p.x + sp.w / 2 + 1, p.y + sp.h / 2 + 1, p.z + sp.w / 2 + 1) });
   for (const c of cities) {
     // plateforme et sa charpente en encorbellement (on ne passe pas dessous)
@@ -419,7 +451,7 @@ export function generateWorld(seed = WORLD_SEED): WorldDef {
     for (let i = Math.floor(o.min.x / GRID_SIZE); i <= Math.floor(o.max.x / GRID_SIZE); i++)
       for (let j = Math.floor(o.min.z / GRID_SIZE); j <= Math.floor(o.max.z / GRID_SIZE); j++) (grid[`${i},${j}`] ??= []).push(k);
   });
-  return { seed, cities, ruins, spans, terrain, obstacles, grid };
+  return { seed, cities, ruins, spans, wrecks, tall, obstacles, grid };
 }
 
 /** Boîte englobante d'un rectangle (along 0..depth vers l'extérieur, ±half latéral). */
@@ -564,7 +596,7 @@ function generateCity(rng: Rng, s: CitySpec): CityDef {
   const highest = towers.reduce<TowerDef | null>((b, t) => (!b || t.top > b.top ? t : b), null);
   const beacon = highest ? v3(highest.x, highest.top + 13, highest.z) : onPort(HUB_DEPTH / 2, 0, 13);
 
-  return { id: s.id, name: s.name, center, half, cell, houses, towers, foot, port, hub, companies: s.companies.map((c) => ({ ...c, produces: [...c.produces] })), needs: { ...s.needs }, piers, lamps, stacks, coalPrice: s.coal, hasClock: !!s.clock, beacon, beaconFlashes: s.beacon };
+  return { id: s.id, name: s.name, center, half, cell, houses, towers, foot, port, hub, companies: s.companies.map((c) => ({ ...c, produces: [...c.produces] })), needs: { ...s.needs }, piers, lamps, stacks, coalPrice: s.coal, hasClock: !!s.clock, beacon, beaconCode: BEACONS[s.id].code, beaconColor: BEACONS[s.id].color, beaconColorName: BEACONS[s.id].name };
 }
 
 function makeHouse(rng: Rng, s: CitySpec, kind: HouseKind, cx: number, cz: number, center: Vec3): HouseDef {

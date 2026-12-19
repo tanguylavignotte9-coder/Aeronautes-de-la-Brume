@@ -94,19 +94,21 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   résultat (PRÊT, SERVI, PLEIN, NON AMARRÉ, BOURSE), avec une sonnerie de réussite ou de refus. Une passerelle relie
   le ponton au flanc du navire amarré.
 - **Brume** : sous l'altitude 0 la coque se corrode, l'enveloppe se ronge, et l'on suffoque.
-- **Le monde** : environ 20 × 20 km de mer de brume, d'où émergent de vieilles chaînes de
-  montagnes en massifs séparés de larges bassins (cimes jusqu'à ~500 m), des aiguilles rocheuses isolées, près de 1 700 ruines
-  (anciens quartiers en amas, tours isolées) et neuf « cités mortes » de colosses à gradins
-  (150 à 360 m) reliés de passerelles effondrées et de câbles pendants. Dix villes perchées,
-  de 2 à 10 km les unes des autres, sont reliées par 19 **couloirs** (chaque ville a plusieurs itinéraires possibles, et l'on peut aussi contourner les massifs par les bassins) : des vallées noyées de
-  brume, sinueuses, entre des murailles de roche, praticables vers 130 m. Le ciel est plus
-  profond, la brume plus sombre, et la vue porte à 5–6 km : on voit les massifs à l'horizon.
+- **Le monde** : environ 20 × 20 km de mer de brume, hérissée de plus de 2 600 ruines
+  (anciens quartiers en amas, tours isolées jusqu'à ~170 m), de quatorze « cités mortes » de
+  colosses à gradins (150 à 360 m) reliés de passerelles effondrées et de câbles pendants,
+  d'une quarantaine de flèches isolées (130 à 240 m) et d'épaves de dirigeables empalées au
+  sommet des ruines. Dix villes perchées, de 2 à 10 km les unes des autres. Le ciel est
+  profond, la brume sombre, et la vue porte à 5–6 km.
 - **Le plafond** : vers 250–330 m s'étend une couche de nuages trouée. Au-dessus de 210 m
   l'air se raréfie (le ballon porte de moins en moins : vers 250 m il faut déjà ~110 °C),
   le courant d'altitude souffle fort et secoue ; dans les nuages on n'y voit plus rien et
   **le givre** charge l'enveloppe (jusqu'à 600 kg, il fond en redescendant, plus vite si le
-  ballon est chaud). Les plus hautes cimes se perdent dans le plafond : il faut les
-  contourner, pas les survoler. Heurter un flanc de montagne abîme la coque.
+  ballon est chaud). Les plus hauts colosses se perdent dans le plafond : il faut les
+  contourner.
+- **Manœuvre** : le gouvernail est aidé par le souffle des hélices et des hélices de
+  manœuvre : barre à fond, le navire pivote presque sur place (un tour complet en moins
+  d'une minute à l'arrêt, plus vite hélices tournantes).
 - **Villes** : chacune repose sur le sommet d'un ancien gratte-ciel (le « pied »), ceinturé
   d'acier, d'où partent des contreforts qui portent une plateforme bien plus large, en
   encorbellement. Chaque ville a son caractère (matériaux, toits, place, industries) :
@@ -122,15 +124,16 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   - *Basse-Rouille* (40 m) — bas quartier de bicoques en planches et tôle, linge aux fenêtres ;
   - *Belle-Écluse* (125 m) — la haute ville : hôtels particuliers, opéra, parfumerie, confiserie.
 - **Port** : un grand quai longe un côté de la ville ; 5 à 8 pontons numérotés (QUAI n) en
-  partent, chacun avec goulotte à charbon, eau et gaz des brûleurs. Une douzaine de
-  dirigeables marchands PNJ circulent de ville en ville en suivant les couloirs, et
-  choisissent un ponton libre.
+  partent, chacun avec goulotte à charbon, eau et gaz des brûleurs.
+  Vingt-quatre dirigeables marchands PNJ circulent de ville en ville vers 185 m, contournent
+  les cités mortes, les flèches et les autres villes, et choisissent un ponton libre.
 - **Navigation** : une carte est punaisée dans le poste de pilotage (villes, altitudes,
-  relief estompé en sépia, cimes qui crèvent le plafond hachurées, couloirs en pointillés,
-  colosses, ruines émergées, échelle, nord, position et cap du navire, destinations des caisses à
-  bord entourées de rouge). Chaque ville a un phare au sommet de sa plus haute flèche : il
-  donne de 1 à 4 éclats puis une pause, et se voit à travers la brume ; la carte indique le
-  nombre d'éclats de chaque ville.
+  colosses et flèches, ruines émergées, sillage pointé toutes les 10 s, échelle, nord, position et cap du navire, destinations des caisses à
+  bord entourées de rouge). Chaque ville a un phare au sommet de sa plus haute flèche, avec
+  sa propre signature : une couleur (blanc, ambre, rouge, vert) et un rythme d'éclats brefs
+  (·) et longs (—) suivi d'une longue nuit — aucune ville n'a la même. Sa lueur perce la
+  brume mais est masquée par les tours et les obstacles ; la carte donne la signature de
+  chaque ville.
 - **Halle aux marchandises** : en amont des quais, sous une voûte de cuivre. Chaque ville a
   cinq sociétés, qui confient toutes leurs expéditions au **Bureau des affrètements** de la
   ville : deux grands tableaux listent l'ensemble des caisses en partance (marchandise,
@@ -184,7 +187,7 @@ src/shared/          code commun client/serveur — aucune dépendance au rendu
     airship.ts       foyer/chaudière, machine, alternateur, ballon à air chaud, vol, collisions
     physicsWorld.ts  Rapier : décor, ponts de dirigeables, personnages
     worldGen.ts      monde déterministe généré depuis une graine
-    terrain.ts       relief (grille 50 m), couloirs entre villes, plafond nuageux
+    altitude.ts      plafond nuageux, air raréfié
     economy.ts, npc.ts, shipLayout.ts, state.ts
   net/connection.ts  interface GameConnection (solo = local, multi = réseau)
 src/server/          LocalServer : la simulation tourne dans le client en solo

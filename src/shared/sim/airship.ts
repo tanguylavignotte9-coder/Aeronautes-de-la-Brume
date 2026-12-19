@@ -3,7 +3,7 @@ import { clamp, forwardOf, rightOf, localToWorld, vdot, wrapAngle, type Vec3, v3
 import type { ShipState, WorldState, CrateState } from './state';
 import { SHIP, SHIP_HULL_SPHERES, SHIP_CARGO_SLOTS } from './shipLayout';
 import { type WorldDef, type PierDef, obstaclesNear } from './worldGen';
-import { CLOUD_BASE, CLOUD_TOP, THIN_AIR, terrainHeight, terrainNormal } from './terrain';
+import { CLOUD_BASE, CLOUD_TOP, THIN_AIR } from './altitude';
 import { windAt, rainAt, turbulenceAt, weatherTempOffset } from './weather';
 
 /**
@@ -297,12 +297,13 @@ export function stepShipMotion(s: ShipState, ctx: ShipStepCtx) {
   s.vel.y += (fy / inertiaY) * dt;
   s.vel.z += (fz / inertia) * dt;
 
-  // gouvernail : efficace avec la vitesse, un peu avec le souffle des hélices
-  const rudderEff = 0.00028 * vF * Math.abs(vF) + 0.012 * Math.abs(prop);
+  // gouvernail : efficace avec la vitesse, et surtout grâce au souffle des hélices et aux
+  // hélices de manœuvre orientables : le navire peut pivoter presque sur place
+  const rudderEff = 0.0003 * vF * Math.abs(vF) + 0.06 + 0.075 * Math.abs(prop);
   // effet girouette : les empennages ramènent le nez dans le vent relatif (rafales de travers)
   const vane = 0.0016 * vR * Math.abs(vR) + 0.004 * vR;
-  const yawAcc = -s.controls.rudder * rudderEff - vane - s.yawRate * 0.55;
-  s.yawRate += yawAcc * dt;
+  const yawAcc = -s.controls.rudder * rudderEff - vane - s.yawRate * 0.5;
+  s.yawRate = clamp(s.yawRate + yawAcc * dt, -0.35, 0.35);
   s.yaw = wrapAngle(s.yaw + s.yawRate * dt);
 
   s.pos.x += s.vel.x * dt; s.pos.y += s.vel.y * dt; s.pos.z += s.vel.z * dt;
@@ -341,23 +342,6 @@ function collideShip(s: ShipState, ctx: ShipStepCtx) {
         }
         s.yawRate *= 0.7;
       }
-    }
-  }
-  // relief : flancs de montagne et aiguilles rocheuses
-  for (const sp of SHIP_HULL_SPHERES) {
-    const c = localToWorld(sp.c, s.pos, s.yaw);
-    const g = terrainHeight(ctx.def.terrain, c.x, c.z);
-    if (c.y - sp.r > g + 2) continue;
-    const n = terrainNormal(ctx.def.terrain, c.x, c.z);
-    const dist = (c.y - g) * n.y;
-    if (dist >= sp.r) continue;
-    const pen = sp.r - dist;
-    s.pos.x += n.x * pen; s.pos.y += n.y * pen; s.pos.z += n.z * pen;
-    const vn = s.vel.x * n.x + s.vel.y * n.y + s.vel.z * n.z;
-    if (vn < 0) {
-      s.vel.x -= vn * n.x * 1.3; s.vel.y -= vn * n.y * 1.3; s.vel.z -= vn * n.z * 1.3;
-      if (-vn > 2) { s.hull = Math.max(0, s.hull - (-vn - 2) * 0.05); ctx.emit('thud', c); }
-      s.yawRate *= 0.6;
     }
   }
   // autres dirigeables

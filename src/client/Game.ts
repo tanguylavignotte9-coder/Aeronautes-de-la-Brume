@@ -9,8 +9,6 @@ import type { WorldState } from '../shared/sim/state';
 import { windAt, rainAt, cloudAt, turbulenceAt, barometerReading } from '../shared/sim/weather';
 import { WeatherView } from './render/WeatherView';
 import { Environment } from './render/Environment';
-import { TerrainView } from './render/TerrainView';
-import { terrainHeight, CLOUD_BASE } from '../shared/sim/terrain';
 import { CityView } from './render/CityView';
 import { FacilityBoard } from './render/FacilityBoard';
 import { ShipView } from './render/ShipView';
@@ -78,7 +76,6 @@ export class Game {
     this.input = new Input(canvas);
     this.env = new Environment(this.scene);
     this.city = new CityView(conn.def);
-    this.scene.add(new TerrainView(conn.def.terrain).mesh);
     this.board = new FacilityBoard(conn.def);
     this.scene.add(this.board.group);
     this.scene.add(this.city.group, this.camera, this.particles.points, this.weather.group);
@@ -536,6 +533,7 @@ export class Game {
   private chartBase: HTMLCanvasElement | null = null;
 
   /** Carte de navigation du poste : villes, phares, ruines, cap et position du navire. */
+  private chartTrail: { x: number; z: number; t: number }[] = [];
   private updateChart() {
     const st = this.conn.state;
     const me = st.players[this.conn.playerId];
@@ -564,30 +562,6 @@ export class Game {
         b.beginPath(); b.moveTo(x0, y0); b.lineTo(x0, y0 + M0.s); b.stroke();
         b.beginPath(); b.moveTo(x1, y1); b.lineTo(x1 + M0.s, y1); b.stroke();
       }
-      // relief : estompage sépia, cimes au-dessus du plafond hachurées de sombre
-      {
-        const img = b.getImageData(M0.x, M0.y, M0.s, M0.s);
-        const px = img.data;
-        for (let j = 0; j < M0.s; j++) for (let i = 0; i < M0.s; i++) {
-          const wx = -EXT + ((i + 0.5) / M0.s) * 2 * EXT, wz = -EXT + ((j + 0.5) / M0.s) * 2 * EXT;
-          const hgt = terrainHeight(def.terrain, wx, wz);
-          if (hgt < 0) continue;
-          const slope = terrainHeight(def.terrain, wx - 40, wz - 40) - hgt;
-          const k = (j * M0.s + i) * 4;
-          let dark = 0.12 + Math.min(0.4, hgt / 900) + Math.max(-0.08, Math.min(0.12, slope / 120));
-          if (hgt > CLOUD_BASE) dark += ((i + j) % 4 < 2 ? 0.25 : 0.08);
-          px[k] *= 1 - dark; px[k + 1] *= 1 - dark * 1.1; px[k + 2] *= 1 - dark * 1.3;
-        }
-        b.putImageData(img, M0.x, M0.y);
-      }
-      // couloirs : vallées praticables sous le plafond
-      b.strokeStyle = 'rgba(40,70,110,0.55)'; b.lineWidth = 1.4; b.setLineDash([4, 3]);
-      for (const r of def.terrain.routes) {
-        b.beginPath();
-        r.pts.forEach((p, i) => { const [x, y] = toC(p.x, p.z); if (i) b.lineTo(x, y); else b.moveTo(x, y); });
-        b.stroke();
-      }
-      b.setLineDash([]);
       // ruines émergées : écueils ; colosses : grands carrés noirs
       b.fillStyle = 'rgba(70,60,50,0.45)';
       for (const r of def.ruins) if (r.top > 0 && !r.colossus) { const [x, y] = toC(r.x, r.z); b.fillRect(x - 0.8, y - 0.8, 1.6, 1.6); }
@@ -601,7 +575,7 @@ export class Game {
         const dx = b.textAlign === 'right' ? -8 : 8;
         b.fillText(c.name, x + dx, y - 2);
         b.font = 'italic 9px Georgia';
-        b.fillText(`${Math.round(c.center.y)} m · phare ${'•'.repeat(c.beaconFlashes)}`, x + dx, y + 9);
+        b.fillText(`${Math.round(c.center.y)} m · feu ${c.beaconColorName} ${c.beaconCode}`, x + dx, y + 9);
       }
       // légende : échelle et nord
       const lx = M0.x + M0.s + 12;
@@ -613,7 +587,7 @@ export class Game {
       b.beginPath(); b.moveTo(lx + 40, 120); b.lineTo(lx + 32, 150); b.lineTo(lx + 40, 144); b.lineTo(lx + 48, 150); b.closePath(); b.fill();
       b.font = 'bold 14px Georgia'; b.fillText('N', lx + 35, 168);
       b.font = '9.5px Georgia';
-      ['Phares : compter', 'les éclats', 'entre deux nuits.', '', '▲ notre navire', '○ livraison', '· ruines émergées', '■ colosses', '-- couloirs', '▨ cimes dans', '   les nuées', '', 'Plafond : 250 m.', 'Au-dessus : givre,', 'air rare, vent fort.'].forEach((l, i) => b.fillText(l, lx, 200 + i * 14));
+      ['Phares : chaque', 'ville a sa couleur', 'et son rythme :', '· éclat bref', '— éclat long', 'puis la nuit.', '', '▲ notre navire', '○ livraison', '· ruines émergées', '■ colosses, flèches', '', 'Plafond : 250 m.', 'Au-dessus : givre,', 'air rare, vent fort.'].forEach((l, i) => b.fillText(l, lx, 188 + i * 13.5));
       this.chartBase = c;
     }
     g.drawImage(this.chartBase, 0, 0);
@@ -621,16 +595,24 @@ export class Game {
     const dests = new Set(ship.cargoSlots.filter(Boolean).map((id) => st.crates[id!]?.to).filter(Boolean));
     g.strokeStyle = '#a01e10'; g.lineWidth = 2;
     for (const c of def.cities) if (dests.has(c.id)) { const [x, y] = toC(c.center.x, c.center.z); g.beginPath(); g.arc(x, y, 10, 0, Math.PI * 2); g.stroke(); }
-    // le navire
+    // sillage : le pointage du navigateur, toutes les 10 s
+    const last = this.chartTrail[this.chartTrail.length - 1];
+    if (!last || Math.hypot(last.x - ship.pos.x, last.z - ship.pos.z) > 60 && this.time - last.t > 10) {
+      this.chartTrail.push({ x: ship.pos.x, z: ship.pos.z, t: this.time });
+      if (this.chartTrail.length > 90) this.chartTrail.shift();
+    }
+    g.fillStyle = 'rgba(160,30,16,0.75)';
+    for (const p of this.chartTrail) { const [x, y] = toC(p.x, p.z); g.fillRect(x - 1, y - 1, 2, 2); }
+    // le navire, en direct
     const [sx, sy] = toC(ship.pos.x, ship.pos.z);
     const fx = -Math.sin(ship.yaw), fy = -Math.cos(ship.yaw);
-    g.fillStyle = '#a01e10';
-    g.beginPath(); g.moveTo(sx + fx * 9, sy + fy * 9); g.lineTo(sx - fx * 5 - fy * 5, sy - fy * 5 + fx * 5); g.lineTo(sx - fx * 5 + fy * 5, sy - fy * 5 - fx * 5); g.closePath(); g.fill();
+    g.fillStyle = '#c0180c'; g.strokeStyle = '#2a1608'; g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(sx + fx * 12, sy + fy * 12); g.lineTo(sx - fx * 6 - fy * 7, sy - fy * 6 + fx * 7); g.lineTo(sx - fx * 2, sy - fy * 2); g.lineTo(sx - fx * 6 + fy * 7, sy - fy * 6 - fx * 7); g.closePath(); g.fill(); g.stroke();
     g.fillStyle = '#2a1608'; g.font = '10px Georgia'; g.textAlign = 'left';
     const lx = M0.x + M0.s + 12;
-    g.fillText(`Alt. ${Math.round(ship.pos.y)} m`, lx, 320);
+    g.fillText(`Alt. ${Math.round(ship.pos.y)} m`, lx, 410);
     const hdg = ((-ship.yaw * 180) / Math.PI + 360) % 360;
-    g.fillText(`Cap ${Math.round(hdg)}°`, lx, 334);
+    g.fillText(`Cap ${Math.round(hdg)}°`, lx, 424);
     view.chart.tex.needsUpdate = true;
   }
 
