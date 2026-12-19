@@ -17,7 +17,22 @@ import { windAt, rainAt, turbulenceAt, weatherTempOffset } from './weather';
  */
 export const COAL_HEAT_KJ = 26000;
 const LATENT_KJ = 2100;
-const SAFETY_BAR = 12;
+const SAFETY_BAR = 15;
+/**
+ * Réservoir secondaire de vapeur détendue : la chaudière (circuit primaire, haute pression,
+ * qui peut varier de 6 à 15 bar) le remplit par un détendeur taré ; la machine, l'alternateur
+ * et le sifflet y puisent à pression constante. C'est une réserve tampon : tant qu'elle reste
+ * au-dessus de ~4,5 bar, la machine donne toute sa puissance.
+ */
+export const RESERVE = {
+  /** Pression de tarage du détendeur (bar). */
+  set: 7,
+  /** Vapeur stockée par bar (kg/bar) : ~84 kg au tarage, ~4 min de pleine marche sans chauffe. */
+  kgPerBar: 12,
+  /** Débit maximal du détendeur (kg/s). */
+  maxFlow: 1.1,
+  max: 9,
+};
 
 /** Ballon : volume « effectif » (m³), capacité thermique (kJ/K), pertes (kW/K). */
 export const BALLOON = {
@@ -61,7 +76,7 @@ export function coldStart(s: ShipState, ambient: number) {
   c.pilotLit = false; c.burnerReg = 0; c.burnerMain = 0; c.alternator = 0; c.lights = false;
   c.damper = 0.3; c.injector = 0; c.throttle = 0; c.reverser = 0; c.doorOpen = false;
   s.fire = { coal: 0, temp: ambient, lit: false };
-  s.boiler.temp = ambient; s.boiler.pressure = 0;
+  s.boiler.temp = ambient; s.boiler.pressure = 0; s.boiler.reserve = 0; s.boiler.reserveP = 0;
   s.balloon.temp = ambient;
   s.electric.lit = false;
 }
@@ -75,7 +90,7 @@ export function newShip(id: string, name: string, pos: Vec3, yaw: number, isAI: 
       blast: false, ventPull: false, ballastPull: false,
     },
     fire: { coal: 6, temp: 520, lit: true },
-    boiler: { water: 300, temp: 150, pressure: saturationBar(150) - 1, damage: 0, safetyOpen: false },
+    boiler: { water: 300, temp: 170, pressure: saturationBar(170) - 1, damage: 0, safetyOpen: false, reserve: RESERVE.kgPerBar * RESERVE.set, reserveP: RESERVE.set },
     engine: { rpm: 0, crank: 0 },
     balloon: { temp: 80, fuel: 220, damage: 0, heatKW: 0, wet: 0 },
     electric: { charge: 0.75, gen: 0, drain: 0, lit: true },
@@ -123,26 +138,40 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
   if (f.lit && f.coal <= 0.01 && f.temp < 140) f.lit = false;
   const heatKW = burn * COAL_HEAT_KJ * (c.doorOpen ? 0.45 : 0.62);
 
-  // ---------- Chaudière ----------
+  // ---------- Chaudière (circuit primaire, haute pression) ----------
   const b = s.boiler;
+  if (b.reserve === undefined) { b.reserve = 0; b.reserveP = 0; }
   const pAbs = saturationBar(b.temp);
   b.pressure = pAbs - 1;
   const gauge = Math.max(0, b.pressure);
   const steamAvail = b.water > 5 && gauge > 0.2;
-  const flowK = steamAvail ? Math.sqrt(gauge / 10) : 0;
 
-  const engineSteam = c.throttle * 0.55 * flowK;
+  // ---------- Détendeur -> réservoir secondaire ----------
+  const resP = b.reserve / RESERVE.kgPerBar;
+  // le détendeur s'ouvre quand le réservoir passe sous le tarage, si la chaudière a plus de pression
+  const demand = clamp((RESERVE.set - resP) / 0.6, 0, 1);
+  const head = clamp(Math.sqrt(Math.max(0, gauge - resP) / 3), 0, 1);
+  const reducer = steamAvail ? RESERVE.maxFlow * demand * head : 0;
+  const secK = clamp((resP - 1.5) / 3, 0, 1);  // 1,5 bar : la machine cale ; 4,5 bar et plus : pleine puissance
+  const engineSteam = c.throttle * 0.36 * (b.reserve > 0.5 ? 0.35 + 0.65 * secK : 0);
+  const altSteam = c.alternator * 0.04 * (b.reserve > 0.5 ? 1 : 0);
+  const whistleSteam = c.whistle > 0 && resP > 0.5 ? 0.1 : 0;
+  const leak = b.reserve * 0.0006; // condensation / fuites
+  let out = engineSteam + altSteam + whistleSteam + leak;
+  out = Math.min(out, b.reserve / dt + reducer);
+  b.reserve = clamp(b.reserve + (reducer - out) * dt, 0, RESERVE.kgPerBar * RESERVE.max);
+  b.reserveP = b.reserve / RESERVE.kgPerBar;
+
+  // l'injecteur prend sa vapeur directement sur le primaire
   const injectorOn = c.injector > 0 && gauge > 1.2 && s.tanks.water > 0;
   const feed = injectorOn ? Math.min(c.injector * 1.4, s.tanks.water / dt) : 0;
   const injectorSteam = injectorOn ? c.injector * 0.06 : 0;
-  const altSteam = c.alternator * 0.05 * flowK;
-  const whistleSteam = c.whistle > 0 ? 0.12 * flowK : 0;
-  if (b.safetyOpen) { if (gauge < SAFETY_BAR - 0.6) b.safetyOpen = false; }
+  if (b.safetyOpen) { if (gauge < SAFETY_BAR - 0.8) b.safetyOpen = false; }
   else if (gauge > SAFETY_BAR) b.safetyOpen = true;
-  const safetySteam = b.safetyOpen ? 0.5 + (gauge - SAFETY_BAR + 0.6) * 0.6 : 0;
-  let steam = engineSteam + injectorSteam + altSteam + whistleSteam + safetySteam;
+  const safetySteam = b.safetyOpen ? 0.5 + (gauge - SAFETY_BAR + 0.8) * 0.6 : 0;
+  let steam = reducer + injectorSteam + safetySteam;
   steam = Math.min(steam, Math.max(0, b.water - 1) / dt);
-  s.steamFlow = steam;
+  s.steamFlow = engineSteam;
 
   const heatCap = b.water * 4.186 + 900; // kJ/K (eau + acier)
   const lossKW = 0.9 * (b.temp - 20);
@@ -151,19 +180,19 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
   b.water = clamp(b.water - steam * dt + feed * dt, 0, SHIP.caps.boilerWater);
   s.tanks.water = Math.max(0, s.tanks.water - feed * dt);
   // surchauffe / manque d'eau
-  if (gauge > 14) b.damage += (gauge - 14) * 0.03 * dt;
+  if (gauge > 17) b.damage += (gauge - 17) * 0.03 * dt;
   if (b.water < 50 && heatKW > 150) b.damage += 0.02 * dt;
   b.damage = clamp(b.damage, 0, 1);
 
-  // ---------- Machine ----------
-  const enginePower = engineSteam > 0 ? clamp((engineSteam / 0.55) * (0.4 + gauge / 16), 0, 1.25) : 0;
+  // ---------- Machine (alimentée par le réservoir détendu) ----------
+  const enginePower = engineSteam > 0 ? clamp(c.throttle * (0.35 + 0.65 * secK) * 1.1, 0, 1.15) : 0;
   const targetRpm = c.reverser === 0 ? 0 : enginePower * c.reverser;
   s.engine.rpm += (targetRpm - s.engine.rpm) * dt * 0.6;
   s.engine.crank = (s.engine.crank + s.engine.rpm * dt * 14) % (Math.PI * 2);
 
   // ---------- Alternateur & éclairage ----------
   const e = s.electric;
-  e.gen = altSteam > 0 ? (altSteam / 0.05) * 0.012 * Math.min(1, gauge / 4) : 0;
+  e.gen = altSteam > 0 ? (altSteam / 0.04) * 0.012 * Math.min(1, b.reserveP / 3) : 0;
   const drain = c.lights ? 0.0035 : 0.0003;
   e.drain = drain;
   e.charge = clamp(e.charge + (e.gen - drain) * dt, 0, 1);

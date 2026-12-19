@@ -322,7 +322,7 @@ export class Game {
 
     // ----- surbrillance de l'objet visé -----
     this.updateHighlight(me.focus);
-    this.board.update(me, st.ships[me.shipId], st.tick, this.camera.position, this.city.interactables);
+    this.board.update(me, st.ships[me.shipId], st.tick, this.camera.position, this.city.interactables, dt);
 
     // ----- environnement -----
     const night = this.env.night;
@@ -381,7 +381,7 @@ export class Game {
         fireK: myShip.fire.lit ? Math.min(1, myShip.fire.temp / 1100) : 0,
         doorOpen: myShip.controls.doorOpen, distFurnace: w(furnace),
         safety: myShip.boiler.safetyOpen, distBoiler: w({ x: 0.6, y: 2.6, z: 7.2 }),
-        whistle: myShip.controls.whistle > 0 && myShip.boiler.pressure > 0.5,
+        whistle: myShip.controls.whistle > 0 && (myShip.boiler.reserveP ?? 0) > 0.5,
         rpm: myShip.engine.rpm, distEngine: w({ x: 0, y: 1, z: 9.4 }),
         burner: myShip.balloon.heatKW / 3300, distBurner: w(SHIP.burner),
         inFog: camPos.y < FOG_TOP, walking: moving, running: input.run,
@@ -438,7 +438,7 @@ export class Game {
     if (s.boiler.safetyOpen && Math.random() < dt * 40) {
       this.particles.emit(world(v.safetyValve), new THREE.Vector3(0, 7, 0), { life: 1.6, size: 0.4, grow: 1.6, color: 0xf0f0f0, alpha: 0.5, spread: 1.2 });
     }
-    if (s.controls.whistle > 0 && s.boiler.pressure > 0.5 && Math.random() < dt * 30) {
+    if (s.controls.whistle > 0 && (s.boiler.reserveP ?? 0) > 0.5 && Math.random() < dt * 30) {
       this.particles.emit(world(v.whistlePos), new THREE.Vector3(0, 4, 0), { life: 1.2, size: 0.25, grow: 1.2, color: 0xffffff, alpha: 0.45, spread: 0.6 });
     }
     const vent = Math.max(s.controls.ventValve, s.controls.ventPull ? 1 : 0);

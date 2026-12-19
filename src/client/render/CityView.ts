@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { WorldDef, CityDef, TowerDef, HouseDef } from '../../shared/sim/worldGen';
 import { PIER_GANGWAY } from '../../shared/sim/worldGen';
+import { addFacilityCabinet } from './FacilityBoard';
 import { rightOf, forwardOf } from '../../shared/math';
 import { mats } from './materials';
 import { worldBox, placed, merge, mesh } from './geo';
@@ -330,6 +331,7 @@ export class CityView {
       this.cg.add(sign);
 
       // installations
+      for (const [kind, pos] of [['coal', p.coalChute], ['water', p.waterPipe], ['gas', p.gasPump]] as const) addFacilityCabinet((m, g) => B.add(m, g), kind, c.coalPrice, pos, y, p.yaw);
       this.facility(`pier:${c.id}:${pi}:coal`, chute(), p.coalChute, p.yaw, y);
       this.facility(`pier:${c.id}:${pi}:water`, pipeStand(0x3d5a63, 'EAU', 'Eau et lest (payant)'), p.waterPipe, p.yaw, y);
       this.facility(`pier:${c.id}:${pi}:gas`, pipeStand(0x8a7a30, 'GAZ', 'Bouteilles des brûleurs'), p.gasPump, p.yaw, y);

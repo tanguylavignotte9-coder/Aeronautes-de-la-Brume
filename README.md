@@ -61,9 +61,15 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   froide, veilleuse éteinte, brûleurs et alternateur fermés). Pelletez 10–15 kg dans le foyer,
   allumez, ouvrez le tirage, attendez la pression ; ouvrez l'alternateur ; allumez la veilleuse
   puis le brûleur régulateur pour chauffer le ballon avant de larguer les amarres.
-- **Chaufferie** : pelletez le charbon de la soute vers le foyer, réglez le tirage,
-  alimentez la chaudière avec l'injecteur. Pression trop haute : la soupape crache ;
-  trop d'eau manquante ou surpression prolongée : la chaudière explose.
+- **Chaufferie, deux circuits** : pelletez le charbon de la soute vers le foyer, réglez le
+  tirage, alimentez la chaudière avec l'injecteur. La chaudière est le **circuit primaire
+  haute pression** (cadran « Haute pression », 0–20 bar, soupape à 15 bar) ; un thermomètre
+  « Eau chaudière » donne la température de l'eau. Un **détendeur taré à 7 bar** remplit un
+  **réservoir détendu** (cadran « Vapeur détendue », répété au pupitre sous le nom « Vapeur
+  machine ») d'où la machine, l'alternateur et le sifflet tirent leur vapeur. Le réservoir
+  sert de tampon : la puissance reste constante tant qu'il est au-dessus de ~4,5 bar, et il
+  tient plusieurs minutes si le feu faiblit. Surpression prolongée (> 17 bar) ou manque
+  d'eau : la chaudière explose.
 - **Le dirigeable** : de la proue à la poupe, poste de pilotage (barre au centre, pupitre
   « ballon » à bâbord, pupitre « propulsion » à tribord, tableau d'instruments devant),
   pont de chargement, écoutille et escalier vers les quartiers (couchette, coffre, bureau
@@ -82,10 +88,10 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   Au-dessus de l'alternateur, un ampèremètre (+ = les accus se chargent, − = ils se vident)
   et un répétiteur des accus. Au foyer, un cadran « Charge » donne les kilos de charbon dans
   le feu (visibles aussi porte ouverte) ; un cadran « Soute » donne la réserve.
-- **Pontons** : goulotte à charbon, eau et gaz ont chacune un cadran de comptoir qui
-  s'allume quand on s'en approche : réserve du navire, prix, et résultat de la dernière
-  action (« +120 kg de charbon », « Soute déjà pleine », « Navire non amarré à ce quai »,
-  « Bourse insuffisante »…), avec une sonnerie de réussite ou de refus. Une passerelle relie
+- **Pontons** : goulotte à charbon, eau et gaz ont chacune une armoire de fonte fixée au
+  ponton, face à l'allée : un cadran donne la réserve du navire amarré, des compteurs à
+  tambours les kilos livrés et le prix payé, une plaque le tarif, et cinq voyants le
+  résultat (PRÊT, SERVI, PLEIN, NON AMARRÉ, BOURSE), avec une sonnerie de réussite ou de refus. Une passerelle relie
   le ponton au flanc du navire amarré.
 - **Brume** : sous l'altitude 0 la coque se corrode, l'enveloppe se ronge, et l'on suffoque.
 - **Le monde** : environ 20 × 20 km de mer de brume, hérissée de près de 1 900 ruines

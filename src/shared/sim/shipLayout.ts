@@ -112,6 +112,7 @@ function buildColliders(): BoxDef[] {
   out.push(box(0, SHIP.roofY + 0.05, -7.4, 2.9, 0.05, 1.95));   // toit
   // --- chaufferie ---
   out.push(box(0, 1.15, 6.6, 1.1, 1.15, 1.95));                // foyer + chaudière
+  out.push(box(1.78, 1.0, 6.3, 0.42, 1.0, 0.42));               // réservoir de vapeur détendue
   out.push(box(-2.3, 0.55, 3.2, 0.8, 0.55, 0.6));              // soute à charbon
   out.push(box(2.35, 0.45, 3.2, 0.55, 0.45, 0.5));             // alternateur
   out.push(box(0, 0.7, 9.4, 1.5, 0.7, 0.6));                   // machine
@@ -209,6 +210,10 @@ export const SHIP_GAUGES = {
   boilerPressure: { x: 0.55, y: 1.65, z: 4.63 },
   waterGlass: { x: -0.55, y: 1.55, z: 4.6 },
   fireTemp: { x: 0, y: 1.9, z: 4.63 },
+  /** Température de l'eau de la chaudière. */
+  waterTemp: { x: 0.62, y: 2.12, z: 4.63 },
+  /** Pression du réservoir secondaire (vapeur détendue), sur sa virole. */
+  reservePressure: { x: 1.78, y: 1.5, z: 5.86 },
   /** Charge de charbon dans le foyer (kg). */
   furnaceLoad: { x: -0.6, y: 2.02, z: 4.63 },
   /** Niveau de la soute, sur une platine au-dessus de son rebord. */

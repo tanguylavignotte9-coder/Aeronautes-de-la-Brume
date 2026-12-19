@@ -3,7 +3,7 @@ import { type Vec3, v3, clamp, localToWorld, worldToLocal, wrapAngle, vadd, vsca
 import { Rng } from '../rng';
 import type { ClientCommand, PlayerInput, PilotAction } from '../protocol';
 import { emptyInput } from '../protocol';
-import type { CrateState, GameEvent, PlayerState, ShipState, WorldState } from './state';
+import type { CrateState, FacilityCode, GameEvent, PlayerState, ShipState, WorldState } from './state';
 import { generateWorld, type WorldDef } from './worldGen';
 import { PhysicsWorld, initPhysics } from './physicsWorld';
 import { SHIP, SHIP_CARGO_SLOTS, SHIP_CONTROLS, CRATE_SIZE, controlDef, type ShipControlDef } from './shipLayout';
@@ -492,42 +492,40 @@ export class Simulation {
     const pier = city.piers[t.pier];
     const at = t.what === 'coal' ? pier.coalChute : t.what === 'water' ? pier.waterPipe : pier.gasPump;
     const target = `pier:${t.cityId}:${t.pier}:${t.what}`;
-    const say = (text: string, ok: boolean) => {
-      p.note = { target, text, ok, tick: this.state.tick };
-      if (!ok) this.emit('deny', at);
+    // le compteur de l'installation garde trace de la dernière manœuvre (voyants, tambours)
+    const say = (code: FacilityCode, text: string, kg = 0, cost = 0) => {
+      p.note = { target, code, text, kg, cost, ok: code === 'ok', tick: this.state.tick };
+      if (code !== 'ok') this.emit('deny', at);
     };
-    if (!ship?.moored || ship.moored.cityId !== t.cityId || ship.moored.pier !== t.pier) {
-      say(ship?.moored ? 'Votre navire est amarré à un autre quai' : 'Navire non amarré à ce quai', false);
-      return;
-    }
+    if (!ship?.moored || ship.moored.cityId !== t.cityId || ship.moored.pier !== t.pier) return say('moor', 'Navire non amarré à ce quai.');
     if (t.what === 'coal') {
       const room = SHIP.caps.coal - ship.tanks.coal;
-      if (room < 1) return say('Soute déjà pleine', false);
+      if (room < 1) return say('full', 'Soute déjà pleine.');
       const kg = Math.min(room, Math.floor(p.money / city.coalPrice));
-      if (kg < 1) return say('Bourse insuffisante', false);
+      if (kg < 1) return say('money', 'Bourse insuffisante pour du charbon.');
       const cost = Math.ceil(kg * city.coalPrice);
       ship.tanks.coal += kg; p.money -= cost;
       this.emit('fill', at);
-      say(`+${Math.round(kg)} kg de charbon  (-${cost} c.)${kg < room ? ' — bourse vide' : ''}`, true);
+      say('ok', '', kg, cost);
       this.log(p, `Charbon : +${Math.round(kg)} kg, -${cost} c.`);
     } else if (t.what === 'water') {
       const kg = Math.max(0, SHIP.caps.water - ship.tanks.water) + Math.max(0, SHIP.caps.ballast - ship.tanks.ballast);
       const cost = Math.ceil(kg * WATER_PRICE);
-      if (kg < 1) return say('Réservoirs déjà pleins', false);
-      if (cost > p.money) return say(`Bourse insuffisante (${cost} c. requis)`, false);
+      if (kg < 1) return say('full', 'Réservoirs déjà pleins.');
+      if (cost > p.money) return say('money', `Bourse insuffisante pour l'eau (${cost} c.).`);
       ship.tanks.water = SHIP.caps.water; ship.tanks.ballast = SHIP.caps.ballast; p.money -= cost;
       this.emit('fill', at);
-      say(`Eau et lest remplis : +${Math.round(kg)} kg  (-${cost} c.)`, true);
+      say('ok', '', kg, cost);
       this.log(p, `Eau et lest remplis, -${cost} c.`);
     } else {
       const room = SHIP.caps.fuel - ship.balloon.fuel;
-      if (room < 1) return say('Bouteilles de gaz déjà pleines', false);
+      if (room < 1) return say('full', 'Bouteilles de gaz déjà pleines.');
       const kg = Math.min(room, Math.floor(p.money / GAS_PRICE));
-      if (kg < 1) return say('Bourse insuffisante', false);
+      if (kg < 1) return say('money', 'Bourse insuffisante pour du gaz.');
       const cost = Math.ceil(kg * GAS_PRICE);
       ship.balloon.fuel += kg; p.money -= cost;
       this.emit('fill', at);
-      say(`+${Math.round(kg)} kg de gaz  (-${cost} c.)${kg < room ? ' — bourse vide' : ''}`, true);
+      say('ok', '', kg, cost);
       this.log(p, `Gaz des brûleurs : +${Math.round(kg)} kg, -${cost} c.`);
     }
   }
@@ -584,6 +582,7 @@ export class Simulation {
       s.fire.coal = Math.max(0, s.fire.coal - add * 4);
       if (add > 2) { s.fire.lit = s.fire.coal > 0 && add < 4; s.fire.temp = s.fire.lit ? 300 : 30; }
       s.boiler.temp = Math.max(35, s.boiler.temp - add * 18);
+      s.boiler.reserve *= Math.pow(0.6, add); s.boiler.reserveP = s.boiler.reserve / 12;
       s.controls.whistle = 0;
       // les brûleurs ont veillé pendant le sommeil
       s.balloon.fuel = Math.max(0, s.balloon.fuel - (s.balloon.heatKW / BALLOON.fuelKJ) * add * (DAY_LENGTH_S / 24));
@@ -640,7 +639,7 @@ export class Simulation {
   private explode(s: ShipState) {
     this.emit('explosion', localToWorld(v3(0, 1.2, 8), s.pos, s.yaw));
     s.boiler.damage = 0;
-    s.boiler.water = 0; s.boiler.temp = 40;
+    s.boiler.water = 0; s.boiler.temp = 40; s.boiler.reserve = 0; s.boiler.reserveP = 0;
     s.fire.coal = 0; s.fire.lit = false; s.fire.temp = 40;
     s.hull = Math.max(0, s.hull - 0.4);
     for (const p of Object.values(this.state.players)) {

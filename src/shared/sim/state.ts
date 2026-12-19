@@ -41,7 +41,9 @@ export interface ShipState {
   roll: number;
   controls: ShipControls;
   fire: { coal: number; temp: number; lit: boolean };
-  boiler: { water: number; temp: number; pressure: number; damage: number; safetyOpen: boolean };
+  /** Circuit primaire (chaudière haute pression) ; reserve : vapeur stockée dans le réservoir
+   *  secondaire détendu (kg), reserveP : sa pression (bar). */
+  boiler: { water: number; temp: number; pressure: number; damage: number; safetyOpen: boolean; reserve: number; reserveP: number };
   engine: { rpm: number; crank: number };
   /** Ballon à air chaud : température intérieure (°C), réserve de gaz des brûleurs (kg), usure de l'enveloppe. */
   /** wet : eau de pluie retenue par l'enveloppe (kg). */
@@ -88,6 +90,9 @@ export type Held =
   | { kind: 'coal'; kg: number }
   | { kind: 'crate'; crateId: string };
 
+/** Résultat d'une manœuvre d'installation de quai (voyant allumé sur son compteur). */
+export type FacilityCode = 'ok' | 'full' | 'moor' | 'money';
+
 export interface PlayerState {
   id: string;
   name: string;
@@ -114,7 +119,7 @@ export interface PlayerState {
   /** Dernières lignes du carnet de bord (diégétique). */
   log: string[];
   /** Dernier retour d'une installation de quai (affiché sur son cadran). */
-  note: { target: string; text: string; ok: boolean; tick: number } | null;
+  note: { target: string; code: FacilityCode; text: string; kg: number; cost: number; ok: boolean; tick: number } | null;
 }
 
 export interface NpcState {

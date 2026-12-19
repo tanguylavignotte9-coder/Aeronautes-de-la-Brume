@@ -421,7 +421,7 @@ export class ShipView {
     gauge('envelopeTemp', dialTexture('Ballon', 0, 140, 20, { red: 120, unit: '°C' }), (s) => s.balloon.temp, 0, 140, FWD);
     gauge('fuel', dialTexture('Gaz brûleurs', 0, 300, 50, { unit: 'kg · les 3 brûleurs' }), (s) => s.balloon.fuel, 0, 300, FWD);
     gauge('ballast', dialTexture('Lest', 0, 900, 150, { unit: 'kg' }), (s) => s.tanks.ballast, 0, 900, FWD);
-    gauge('pressureRepeater', dialTexture('Pression', 0, 16, 4, { red: 12, unit: 'bar' }), (s) => s.boiler.pressure, 0, 16, FWD);
+    gauge('pressureRepeater', dialTexture('Vapeur machine', 0, 10, 2, { red: 9, unit: 'bar détendue' }), (s) => s.boiler.reserveP ?? 0, 0, 10, FWD);
     gauge('battery', dialTexture('Accus', 0, 100, 25, { red: 85, unit: '%' }), (s) => s.electric.charge * 100, 0, 100, FWD);
     // météo : baromètre et anémomètre (vent vrai), sur des platines aux deux bouts du tableau
     gauge('barometer', barometerTexture(), (_s, w) => w.weather.pressure, 970, 1040, FWD);
@@ -439,14 +439,34 @@ export class ShipView {
     const penGeo = new THREE.ShapeGeometry(pen); penGeo.rotateY(-Math.PI / 2);
     this.pennant = new THREE.Mesh(penGeo, new THREE.MeshStandardMaterial({ color: 0x8a2018, side: THREE.DoubleSide, roughness: 0.9 }));
     this.pennant.position.set(0, 2.05, -10.05); g.add(this.pennant);
-    gauge('boilerPressure', dialTexture('Pression', 0, 16, 2, { red: 12, unit: 'bar' }), (s) => s.boiler.pressure, 0, 16, AFT, 0.2);
-    gauge('fireTemp', dialTexture('Foyer', 0, 1400, 200, { unit: '°C' }), (s) => s.fire.temp, 0, 1400, AFT, 0.15);
-    // charge du foyer, niveau de la soute, électricité : chaque réserve a son cadran
-    gauge('furnaceLoad', dialTexture('Charge foyer', 0, 30, 5, { red: 24, unit: 'kg' }), (s) => s.fire.coal, 0, 30, AFT, 0.12);
     const smallPlate = (text: string, hint: string, x: number, y: number, z: number, facing: number, w = 0.3) => {
       const pl = new THREE.Mesh(new THREE.PlaneGeometry(w, w * 0.33), new THREE.MeshStandardMaterial({ map: plaque2Texture(text, hint), metalness: 0.55, roughness: 0.45 }));
       pl.position.set(x, y, z); pl.rotation.y = facing; g.add(pl);
     };
+    gauge('boilerPressure', dialTexture('Haute pression', 0, 20, 2, { red: 15, unit: 'bar · chaudière' }), (s) => s.boiler.pressure, 0, 20, AFT, 0.2);
+    gauge('waterTemp', dialTexture('Eau chaudière', 0, 250, 50, { red: 210, unit: '°C' }), (s) => s.boiler.temp, 0, 250, AFT, 0.12);
+    smallPlate('EAU', 'Température', 0.62, 1.92, 4.6, AFT, 0.22);
+    // réservoir secondaire : la chaudière le remplit par le détendeur, la machine y puise
+    {
+      const R = { x: 1.78, z: 6.3, r: 0.42 };
+      const body = mesh(new THREE.CylinderGeometry(R.r, R.r, 1.5, 18), M.iron); body.position.set(R.x, 0.95, R.z); g.add(body);
+      const dome = mesh(new THREE.SphereGeometry(R.r, 18, 8, 0, Math.PI * 2, 0, Math.PI / 2), M.iron); dome.position.set(R.x, 1.7, R.z); g.add(dome);
+      for (const yy of [0.35, 0.95, 1.55]) { const band = mesh(new THREE.TorusGeometry(R.r + 0.015, 0.025, 6, 22).rotateX(Math.PI / 2), M.brass, false); band.position.set(R.x, yy, R.z); g.add(band); }
+      const foot = mesh(new THREE.CylinderGeometry(R.r * 0.9, R.r, 0.2, 18), M.blackIron); foot.position.set(R.x, 0.1, R.z); g.add(foot);
+      // conduite haute pression chaudière -> détendeur -> réservoir
+      const hp = new THREE.CatmullRomCurve3([new THREE.Vector3(0.45, 2.25, 6.9), new THREE.Vector3(0.9, 2.35, 6.6), new THREE.Vector3(1.35, 2.3, 6.3), new THREE.Vector3(1.78, 2.15, 6.3), new THREE.Vector3(1.78, 1.95, 6.3)]);
+      g.add(mesh(new THREE.TubeGeometry(hp, 14, 0.05, 6, false), M.copper, false));
+      const valve = mesh(new THREE.SphereGeometry(0.11, 10, 8), M.brass); valve.position.set(1.35, 2.3, 6.3); g.add(valve);
+      const spring = mesh(new THREE.CylinderGeometry(0.06, 0.06, 0.22, 8), M.brass, false); spring.position.set(1.35, 2.48, 6.3); g.add(spring);
+      // conduite basse pression vers la machine
+      const lp = new THREE.CatmullRomCurve3([new THREE.Vector3(1.78, 0.5, 6.72), new THREE.Vector3(1.6, 0.45, 7.6), new THREE.Vector3(1.0, 0.8, 8.6), new THREE.Vector3(0.8, 1.1, 9.1)]);
+      g.add(mesh(new THREE.TubeGeometry(lp, 14, 0.055, 6, false), M.copper, false));
+      smallPlate('RÉSERVOIR DÉTENDU', 'Détendeur taré à 7 bar', 1.78, 1.24, 5.83, AFT, 0.3);
+    }
+    gauge('reservePressure', dialTexture('Vapeur détendue', 0, 10, 1, { red: 9, unit: 'bar · machine' }), (s) => s.boiler.reserveP ?? 0, 0, 10, AFT, 0.14);
+    gauge('fireTemp', dialTexture('Foyer', 0, 1400, 200, { unit: '°C' }), (s) => s.fire.temp, 0, 1400, AFT, 0.15);
+    // charge du foyer, niveau de la soute, électricité : chaque réserve a son cadran
+    gauge('furnaceLoad', dialTexture('Charge foyer', 0, 30, 5, { red: 24, unit: 'kg' }), (s) => s.fire.coal, 0, 30, AFT, 0.12);
     smallPlate('CHARGE', 'Charbon dans le foyer', -0.6, 1.82, 4.6, AFT, 0.26);
     const SIDE_L = Math.PI / 2, SIDE_R = -Math.PI / 2;
     {
@@ -829,7 +849,10 @@ function manualTexture(): THREE.CanvasTexture {
     'en brûle 3 fois plus. Rachat aux pontons.',
     'LE BALLON : plus chaud = monte. SOUPAPE =',
     'descendre, LEST = monter. Max 120 °C.',
-    'Pression 8–11 bar. RÉGULATEUR + MARCHE.',
+    'VAPEUR : la chaudière (H.P.) remplit le',
+    'réservoir détendu à 7 bar. La machine boit',
+    'au réservoir : garder la H.P. au-dessus de 8.',
+    'Eau chaudière < 210 °C. RÉGULATEUR + MARCHE.',
     'COMMANDES : clic gauche = action simple ;',
     'vanne, levier : maintenir clic gauche et',
     'glisser, ou molette. Clic droit : longue-vue.',
@@ -837,7 +860,7 @@ function manualTexture(): THREE.CanvasTexture {
     '',
     'Ne descendez JAMAIS dans la brume. — A.',
   ];
-  lines.forEach((l, i) => g.fillText(l, 18, 62 + i * 25.5));
+  lines.forEach((l, i) => g.fillText(l, 18, 60 + i * 22.5));
   return texture;
 }
 
