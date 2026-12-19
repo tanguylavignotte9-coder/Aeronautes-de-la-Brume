@@ -181,10 +181,22 @@ export class PhysicsWorld {
     const off = PLAYER_HALF_HEIGHT + PLAYER_RADIUS;
     col.setTranslation({ x: feet.x, y: feet.y + off, z: feet.z });
     this.controller.computeColliderMovement(col, delta, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS);
-    const m = this.controller.computedMovement();
+    let m = { ...this.controller.computedMovement() };
+    let grounded = this.controller.computedGrounded();
+    // arêtes internes entre deux caissons jointifs (planches, raccords de quai) : le
+    // contrôleur bloque parfois net sur un tick. On retente en soulevant d'un rien
+    // (le « snap » au sol redescend aussitôt) pour une foulée sans à-coups.
+    const want = Math.hypot(delta.x, delta.z), got = Math.hypot(m.x, m.z);
+    if (want > 1e-4 && got < want * 0.5 && delta.y <= 0) {
+      const lift = 0.06;
+      col.setTranslation({ x: feet.x, y: feet.y + off + lift, z: feet.z });
+      this.controller.computeColliderMovement(col, { x: delta.x, y: Math.min(delta.y, 0) - lift, z: delta.z }, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS);
+      const m2 = this.controller.computedMovement();
+      if (Math.hypot(m2.x, m2.z) > got + want * 0.3) { m = { x: m2.x, y: m2.y + lift, z: m2.z }; grounded = this.controller.computedGrounded() || grounded; }
+    }
     const nf = { x: feet.x + m.x, y: feet.y + m.y, z: feet.z + m.z };
     col.setTranslation({ x: nf.x, y: nf.y + off, z: nf.z });
-    return { feet: nf, grounded: this.controller.computedGrounded(), blockedUp: delta.y > 0 && m.y < delta.y * 0.5 };
+    return { feet: nf, grounded, blockedUp: delta.y > 0 && m.y < delta.y * 0.5 };
   }
 
   /** Sur quoi se tient le personnage ? */

@@ -8,6 +8,7 @@ export class Audio {
   private loops: Record<string, { gain: GainNode; filter?: BiquadFilterNode; osc?: OscillatorNode[] }> = {};
   private chuffAcc = 0;
   private chuffN = 0;
+  private govPhase = 0;
   private stepAcc = 0;
 
   start() {
@@ -31,6 +32,7 @@ export class Audio {
     this.loops.burner = this.noiseLoop('lowpass', 380, 0.8);
     this.loops.rain = this.noiseLoop('highpass', 1600, 0.4);
     this.loops.roof = this.noiseLoop('bandpass', 700, 0.7);
+    this.loops.governor = this.noiseLoop('bandpass', 4200, 2.5);
   }
 
   private noiseLoop(type: BiquadFilterType, freq: number, q: number) {
@@ -59,7 +61,7 @@ export class Audio {
   }
 
   /** Mise à jour des ambiances continues. Les distances sont en mètres. */
-  update(dt: number, o: { airspeed: number; altitudeWind: number; fireK: number; doorOpen: boolean; distFurnace: number; safety: boolean; distBoiler: number; whistle: boolean; rpm: number; distEngine: number; inFog: boolean; walking: boolean; running: boolean; shipMotion: number; burner: number; distBurner: number; rain: number; shelter: number; gust: number }) {
+  update(dt: number, o: { airspeed: number; altitudeWind: number; fireK: number; doorOpen: boolean; distFurnace: number; safety: boolean; distBoiler: number; whistle: boolean; rpm: number; distEngine: number; governor: number; distGovernor: number; inFog: boolean; walking: boolean; running: boolean; shipMotion: number; burner: number; distBurner: number; rain: number; shelter: number; gust: number }) {
     if (!this.ctx) return;
     const att = (d: number) => 1 / (1 + d * d * 0.02);
     this.set('wind', Math.min(0.22, 0.015 + o.altitudeWind * 0.007 + o.airspeed * 0.007 + o.gust * 0.09));
@@ -89,6 +91,20 @@ export class Audio {
       // coup sourd de la bielle et du piston en bout de course
       if (k % 2 === 0) this.tone(58 + Math.random() * 8, 0.12, 0.22 * v, 'sine');
       if (k === 0) this.tone(160, 0.05, 0.06 * v, 'square', 500);
+    }
+    // régulateur à boules : léger chuintement de vapeur au presse-étoupe, qui pulse avec la
+    // rotation, et un petit cliquetis de la tringlerie ; ne s'entend que tout près
+    {
+      const near = Math.max(0, 1 - o.distGovernor / 3.5);
+      const spin = Math.sqrt(o.governor) * 2.2 / (Math.PI * 2); // tours par seconde
+      this.govPhase += spin * dt * Math.PI * 2;
+      const puls = 0.75 + 0.25 * Math.sin(this.govPhase * 2);
+      this.set('governor', o.governor > 0.5 ? near * near * 0.07 * puls * Math.min(1, o.governor / 6) : 0);
+      if (near > 0 && o.governor > 0.5 && this.govPhase > Math.PI * 2) {
+        this.govPhase -= Math.PI * 2;
+        this.tone(2400 + Math.random() * 300, 0.025, 0.02 * near * near, 'triangle');
+      }
+      if (this.govPhase > Math.PI * 2) this.govPhase -= Math.PI * 2;
     }
     // pas
     if (o.walking) {

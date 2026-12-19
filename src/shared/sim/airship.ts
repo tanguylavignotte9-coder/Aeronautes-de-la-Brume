@@ -83,7 +83,7 @@ export function balloonLift(s: ShipState, world: WorldState): number {
 export function coldStart(s: ShipState, ambient: number) {
   const c = s.controls;
   c.pilotLit = false; c.burnerReg = 0; c.burnerMain = 0; c.alternator = 0; c.lights = false;
-  c.damper = 0.3; c.injector = 0; c.throttle = 0; c.reverser = 0; c.doorOpen = false;
+  c.damper = 0.3; c.damperShut = false; c.injector = 0; c.throttle = 0; c.reverser = 0; c.doorOpen = false;
   s.fire = { coal: 0, temp: ambient, lit: false };
   s.boiler.temp = ambient; s.boiler.pressure = 0; s.boiler.reserve = 0; s.boiler.reserveP = 0;
   s.balloon.temp = ambient;
@@ -95,7 +95,7 @@ export function newShip(id: string, name: string, pos: Vec3, yaw: number, isAI: 
     id, name, isAI, pos: { ...pos }, vel: v3(), yaw, yawRate: 0, pitch: 0, roll: 0,
     controls: {
       rudder: 0, throttle: 0, reverser: 0, pilotLit: true, burnerReg: 0.45, burnerMain: 0, ventValve: 0, ballastValve: 0,
-      damper: 0.3, injector: 0, alternator: 0.3, doorOpen: false, lights: true, chestOpen: false, whistle: 0,
+      damper: 0.3, governorSet: GOVERNOR_BAR, damperShut: false, injector: 0, alternator: 0.3, doorOpen: false, lights: true, chestOpen: false, whistle: 0,
       blast: false, ventPull: false, ballastPull: false,
     },
     fire: { coal: 6, temp: 520, lit: true },
@@ -136,14 +136,14 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
   // ---------- Régulateur à boules ----------
   // asservit le registre d'air du foyer à la pression : il ouvre sous 12 bar, ferme au-dessus
   {
-    const want = clamp(0.55 + (GOVERNOR_BAR - s.boiler.pressure) * 0.3, 0.06, 1);
+    const want = c.damperShut ? 0 : clamp(0.55 + ((c.governorSet ?? GOVERNOR_BAR) - s.boiler.pressure) * 0.3, 0.06, 1);
     c.damper += (want - c.damper) * Math.min(1, dt * 0.5);
   }
 
   // ---------- Foyer ----------
   const f = s.fire;
   let burn = 0;
-  if (f.lit && f.coal > 0) {
+  if (f.lit && f.coal > 0 && !c.damperShut) {
     const ignite = clamp((f.temp - 120) / 300, 0, 1);
     burn = (0.012 + 0.11 * c.damper + (c.doorOpen ? 0.03 : 0)) * Math.min(1, f.coal / 4) * Math.max(0.15, ignite);
     burn = Math.min(burn, f.coal / dt);
@@ -151,7 +151,8 @@ export function stepShipSystems(s: ShipState, ctx: ShipStepCtx) {
   f.coal = Math.max(0, f.coal - burn * dt);
   const targetT = burn > 0 ? (220 + 1050 * Math.min(1, burn / 0.11)) * (c.doorOpen ? 0.75 : 1) : 20;
   f.temp += (targetT - f.temp) * dt * (targetT > f.temp ? 0.25 : 0.06);
-  if (f.lit && f.coal <= 0.01 && f.temp < 140) f.lit = false;
+  // sans air (tirage fermé) le feu s'étouffe : le charbon restant ne brûle plus
+  if (f.lit && (f.coal <= 0.01 || c.damperShut) && f.temp < 140) f.lit = false;
   const heatKW = burn * COAL_HEAT_KJ * (c.doorOpen ? 0.45 : 0.62);
 
   // ---------- Chaudière (circuit primaire, haute pression) ----------

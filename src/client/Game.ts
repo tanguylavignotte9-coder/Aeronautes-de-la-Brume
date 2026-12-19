@@ -51,7 +51,7 @@ export class Game {
   private shovel: THREE.Object3D;
   private lastCarry = 0;
   private lastEventTick = 0;
-  private lastHour = -1;
+  private bobAmp = 0;
   private bob = 0;
   private ledgerTimer = 0;
   private boardTimer = 0;
@@ -80,7 +80,7 @@ export class Game {
     this.scene.add(this.board.group);
     this.scene.add(this.city.group, this.camera, this.particles.points, this.weather.group);
     // petit réservoir de lumières, déplacé sur les réverbères les plus proches
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       const l = new THREE.PointLight(0xffb060, 0, 18, 1.5);
       this.lampLights.push(l); this.scene.add(l);
     }
@@ -292,8 +292,11 @@ export class Game {
     const pp = conn.prev.players[me.id] ?? me.pos;
     const feet = new THREE.Vector3(lerp(pp.x, me.pos.x, alpha), lerp(pp.y, me.pos.y, alpha), lerp(pp.z, me.pos.z, alpha));
     const moving = inp.locked && !piloting && (input.moveX !== 0 || input.moveZ !== 0) && me.grounded && !me.sequence;
-    this.bob += dt * (moving ? (input.run ? 11 : 7.5) : 0);
-    const bobY = moving ? Math.sin(this.bob) * 0.04 : 0;
+    // balancement de la marche : amplitude lissée (pas de saut quand on s'arrête ou qu'un
+    // tick perd le contact du sol)
+    this.bobAmp += ((moving ? (input.run ? 0.035 : 0.025) : 0) - this.bobAmp) * Math.min(1, dt * 6);
+    this.bob += dt * (input.run ? 10 : 7.5) * Math.min(1, this.bobAmp / 0.02);
+    const bobY = Math.sin(this.bob) * this.bobAmp;
     const eye = feet.clone().add(new THREE.Vector3(0, PLAYER_EYE + bobY, 0));
     const look = new THREE.Quaternion().setFromEuler(new THREE.Euler(inp.pitch, inp.yaw, 0, 'YXZ'));
     const ship = me.onShip ? st.ships[me.onShip] : null;
@@ -374,6 +377,7 @@ export class Game {
         safety: myShip.boiler.safetyOpen, distBoiler: w({ x: 0.6, y: 2.6, z: 7.2 }),
         whistle: myShip.controls.whistle > 0 && (myShip.boiler.reserveP ?? 0) > 0.5,
         rpm: myShip.engine.rpm, distEngine: w({ x: 0, y: 1, z: 9.4 }),
+        governor: Math.max(0, myShip.boiler.pressure), distGovernor: w({ x: -0.95, y: 1.3, z: 4.38 }),
         burner: myShip.balloon.heatKW / 3300, distBurner: w(SHIP.burner),
         inFog: camPos.y < FOG_TOP, walking: moving, running: input.run,
         shipMotion: Math.abs(myShip.yawRate) * 20 + Math.abs(myShip.vel.y) + Math.abs(myShip.roll) * 30,
@@ -517,7 +521,11 @@ export class Game {
       const lamp = lamps[i];
       if (!lamp || night < 0.35 || !l.visible) { l.intensity = 0; return; }
       l.position.copy(lamp.p);
-      l.intensity = 6 * Math.min(1, (night - 0.35) * 4);
+      // fondu selon la distance : les vraies lumières n'apparaissent pas d'un coup, les
+      // flaques de lumière au sol (CityView) prennent le relais au-delà
+      const d = Math.sqrt(lamp.d);
+      const fade = Math.min(1, Math.max(0, (40 - d) / 25));
+      l.intensity = 6 * Math.min(1, (night - 0.35) * 4) * fade;
     });
   }
 

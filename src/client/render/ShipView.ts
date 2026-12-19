@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { ShipState, WorldState } from '../../shared/sim/state';
 import {
-  SHIP, SHIP_COLLIDERS, SHIP_CONTROLS, SHIP_GAUGES, SHIP_PROPS, HATCH, fullOutline,
+  SHIP, SHIP_COLLIDERS, SHIP_CONTROLS, SHIP_GAUGES, SHIP_PROPS, SIDE_BOARDS, HATCH, fullOutline,
   type ShipControlKind, type ShipControlDef, type BoxDef,
 } from '../../shared/sim/shipLayout';
 import { ambientTemp } from '../../shared/sim/airship';
@@ -401,8 +401,8 @@ export class ShipView {
       if (!obj) {
         switch (c.model) {
           case 'helm': obj = helmWheel(); break;
-          case 'lever': obj = lever(c.kind === 'mooring' ? 0x8a2a1a : c.kind === 'burnerMain' ? 0xc05a10 : c.kind === 'ventValve' ? 0xa02a1a : undefined); break;
-          case 'wheel': obj = valveWheel(c.kind === 'ballastValve' ? 0x2a5a8a : c.kind === 'burnerReg' ? 0xc05a10 : c.kind === 'alternator' ? 0x2a6a3a : 0x8a6a2e, c.kind === 'injector'); break;
+          case 'lever': obj = lever(c.kind === 'mooring' || c.kind === 'damper' ? 0x8a2a1a : c.kind === 'burnerMain' ? 0xc05a10 : c.kind === 'ventValve' ? 0xa02a1a : undefined); break;
+          case 'wheel': obj = valveWheel(c.kind === 'governorSet' ? 0x6a3a8a : c.kind === 'ballastValve' ? 0x2a5a8a : c.kind === 'burnerReg' ? 0xc05a10 : c.kind === 'alternator' ? 0x2a6a3a : 0x8a6a2e, c.kind === 'injector'); break;
           case 'switch': obj = toggle(c.kind === 'pilotLight' ? 0x3050c0 : 0xd0c090); break;
           case 'cord': obj = pullHandle(); break;
           default: obj = new THREE.Group();
@@ -440,12 +440,25 @@ export class ShipView {
     const FWD = 0, AFT = Math.PI;
     gauge('altimeter', dialTexture('Altitude', 0, 300, 50, { unit: 'mètres' }), (s) => s.pos.y, 0, 300, FWD);
     gauge('variometer', dialTexture('Variomètre', -5, 5, 2.5, { unit: 'm/s' }), (s) => s.vel.y, -5, 5, FWD);
-    gauge('airspeed', dialTexture('Vitesse', 0, 25, 5, { unit: 'm/s' }), (s) => s.airspeed, 0, 25, FWD);
-    gauge('envelopeTemp', dialTexture('Ballon', 0, 140, 20, { red: 120, unit: '°C' }), (s) => s.balloon.temp, 0, 140, FWD);
-    gauge('fuel', dialTexture('Gaz brûleurs', 0, 300, 50, { unit: 'kg · les 3 brûleurs' }), (s) => s.balloon.fuel, 0, 300, FWD);
-    gauge('ballast', dialTexture('Lest', 0, 900, 150, { unit: 'kg' }), (s) => s.tanks.ballast, 0, 900, FWD);
+    const BL = SIDE_BOARDS[0].yaw, BR = SIDE_BOARDS[1].yaw;
+    gauge('airspeed', dialTexture('Vitesse', 0, 25, 5, { unit: 'm/s' }), (s) => s.airspeed, 0, 25, BR);
+    gauge('envelopeTemp', dialTexture('Ballon', 0, 140, 20, { red: 120, unit: '°C' }), (s) => s.balloon.temp, 0, 140, BL);
+    gauge('fuel', dialTexture('Gaz brûleurs', 0, 300, 50, { unit: 'kg · les 3 brûleurs' }), (s) => s.balloon.fuel, 0, 300, BL);
+    gauge('ballast', dialTexture('Lest', 0, 900, 150, { unit: 'kg' }), (s) => s.tanks.ballast, 0, 900, BL);
     gauge('pressureRepeater', dialTexture('Vapeur machine', 0, 10, 2, { red: 9, unit: 'bar détendue' }), (s) => s.boiler.reserveP ?? 0, 0, 10, FWD);
     gauge('battery', dialTexture('Accus', 0, 100, 25, { red: 85, unit: '%' }), (s) => s.electric.charge * 100, 0, 100, FWD);
+    // tableaux latéraux : debout derrière les pupitres, hors du champ de la barre
+    SIDE_BOARDS.forEach((b, i) => {
+      const w = i === 0 ? 0.86 : 0.6;
+      const board = mesh(new THREE.BoxGeometry(w, 0.36, 0.03), M.darkWood, false); board.position.set(b.x, b.y, b.z); board.rotation.y = b.yaw; g.add(board);
+      const rimS = mesh(new THREE.BoxGeometry(w + 0.04, 0.4, 0.02), M.brass, false); rimS.position.set(b.x - b.n.x * 0.015, b.y, b.z - b.n.z * 0.015); rimS.rotation.y = b.yaw; g.add(rimS);
+      for (const u of [-w / 2 + 0.03, w / 2 - 0.03]) {
+        const leg = mesh(new THREE.BoxGeometry(0.03, b.y - 1.0, 0.03), M.blackIron, false);
+        leg.position.set(b.x + b.a.x * u - b.n.x * 0.03, (b.y - 0.18 + 1.0) / 2, b.z + b.a.z * u - b.n.z * 0.03); leg.rotation.y = b.yaw; g.add(leg);
+      }
+      const pl = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.08), new THREE.MeshStandardMaterial({ map: plaque2Texture(i === 0 ? 'BALLON' : 'ROUTE', i === 0 ? 'Température · gaz · lest' : 'Vitesse air · cap'), metalness: 0.55, roughness: 0.45 }));
+      pl.position.set(b.x + b.n.x * 0.02, b.y + 0.24, b.z + b.n.z * 0.02); pl.rotation.y = b.yaw; g.add(pl);
+    });
     // météo : baromètre et anémomètre (vent vrai), sur des platines aux deux bouts du tableau
     gauge('barometer', barometerTexture(), (_s, w) => w.weather.pressure, 970, 1040, FWD);
     gauge('windGauge', dialTexture('Vent', 0, 30, 5, { red: 18, unit: 'm/s' }), (s, w) => { const v = windAt(w, s.pos); return Math.hypot(v.x, v.z); }, 0, 30, FWD);
@@ -505,7 +518,7 @@ export class ShipView {
       const collar = mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.04, 10), M.brass); head.add(collar);
       // tringle vers le registre du foyer
       const link = mesh(new THREE.BoxGeometry(0.02, 0.02, 0.5), M.iron); link.position.set(gx + 0.12, 0.55, gz + 0.2); g.add(link);
-      smallPlate('RÉGULATEUR DE TIRAGE', 'À boules · taré à 12 bar', gx, 0.72, gz - 0.06, AFT, 0.26);
+      smallPlate('RÉGULATEUR DE TIRAGE', 'À boules · tarage à la molette', gx, 0.3, gz - 0.12, AFT, 0.24);
       this.governor = { head, arms, collar };
     }
     gauge('reservePressure', dialTexture('Vapeur détendue', 0, 10, 1, { red: 9, unit: 'bar · machine' }), (s) => s.boiler.reserveP ?? 0, 0, 10, AFT, 0.14);
@@ -533,7 +546,7 @@ export class ShipView {
     const hdRim = mesh(new THREE.CylinderGeometry(0.112, 0.112, 0.05, 24), M.brass, false); hdRim.rotation.x = Math.PI / 2; hd.add(hdRim);
     const card = new THREE.Mesh(new THREE.CircleGeometry(0.1, 32), new THREE.MeshStandardMaterial({ map: compassTexture(), roughness: 0.6 })); card.position.z = 0.026; hd.add(card);
     const lubber = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.04, 0.01), new THREE.MeshStandardMaterial({ color: 0xa3241c })); lubber.position.set(0, 0.095, 0.034); hd.add(lubber);
-    hd.position.copy(V(SHIP_GAUGES.heading)); g.add(hd);
+    hd.position.copy(V(SHIP_GAUGES.heading)); hd.rotation.y = SIDE_BOARDS[1].yaw; g.add(hd);
     this.headingCard = card;
     // niveau d'eau
     const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.5, 8), M.glass); glass.position.copy(V(SHIP_GAUGES.waterGlass)); g.add(glass);
@@ -613,6 +626,7 @@ export class ShipView {
         case 'lever':
           if (d.kind === 'reverser') v = (c.reverser + 1) / 2;
           if (d.kind === 'mooring') v = s.moored ? 0 : s.controls.mooringArmed ? 0.4 : 1;
+          if (d.kind === 'damper') v = c.damperShut ? 0 : 1;
           o.rotation.x = -(v - 0.5) * 1.3;
           break;
         case 'switch': {

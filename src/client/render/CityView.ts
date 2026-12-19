@@ -45,6 +45,8 @@ export class CityView {
   readonly group = new THREE.Group();
   private windowMats: THREE.MeshStandardMaterial[] = [];
   private bulbs: THREE.MeshStandardMaterial;
+  /** Flaques de lumière au sol sous les lampes : visibles de loin, sans lumière dynamique. */
+  private poolMat: THREE.MeshBasicMaterial;
   lampPositions: THREE.Vector3[] = [];
   /** Objets interactifs, par identifiant de focus. */
   interactables = new Map<string, THREE.Object3D>();
@@ -72,6 +74,14 @@ export class CityView {
   constructor(def: WorldDef) {
     const M = mats();
     this.bulbs = new THREE.MeshStandardMaterial({ color: 0x8a7a50, emissive: 0xffb060, emissiveIntensity: 0, roughness: 0.4 });
+    {
+      const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+      const g = cv.getContext('2d')!;
+      const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+      gr.addColorStop(0, 'rgba(255,255,255,1)'); gr.addColorStop(0.35, 'rgba(255,255,255,0.55)'); gr.addColorStop(1, 'rgba(255,255,255,0)');
+      g.fillStyle = gr; g.fillRect(0, 0, 64, 64);
+      this.poolMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cv), color: 0xffb46a, transparent: true, opacity: 0, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    }
     const lit = (t: { map: THREE.Texture; emissive: THREE.Texture }, rough = 0.85) => {
       const m = new THREE.MeshStandardMaterial({ map: t.map, emissiveMap: t.emissive, emissive: 0xffffff, emissiveIntensity: 0, roughness: rough });
       this.windowMats.push(m);
@@ -86,7 +96,7 @@ export class CityView {
     this.footMat = lit(facadeTextures(150, '#4a4640', 0.06), 0.95);
     this.roofCopperDS = new THREE.MeshStandardMaterial({ map: M.copper.map, metalness: 0.65, roughness: 0.45, side: THREE.DoubleSide });
     this.paint = new THREE.MeshStandardMaterial({ map: slotPaintTexture(), transparent: true, depthWrite: false, roughness: 0.9 });
-    this.noShadow = new Set<THREE.Material>([M.brass, M.blackIron, this.bulbs, this.paint, M.glass]);
+    this.noShadow = new Set<THREE.Material>([M.brass, M.blackIron, this.bulbs, this.poolMat, this.paint, M.glass]);
 
     const ruinMat = new THREE.MeshStandardMaterial({ map: facadeTextures(200, '#3f3d38', 0).map, roughness: 1 });
     // colosses : béton clair taché de suie, bandeaux de fenêtres béantes
@@ -364,6 +374,7 @@ export class CityView {
       B.add(this.bulbs, placed(new THREE.CylinderGeometry(0.16, 0.12, 0.42, 6), l.x, y + 3.6, l.z));
       B.add(M.copper, placed(new THREE.ConeGeometry(0.28, 0.3, 6), l.x, y + 3.96, l.z));
       this.lampPositions.push(new THREE.Vector3(l.x, y + 3.5, l.z));
+      B.add(this.poolMat, this.pool(l.x, y + 0.03, l.z, 5.5));
     }
 
     this.buildPlaza(c, B, plazaHalf, rng);
@@ -990,7 +1001,7 @@ export class CityView {
     // passerelle des charpentiers
     B.add(M.deck, beam(P(-half, o0 - 4.6, d.pos.y + 3.2), P(half, o0 - 4.6, d.pos.y + 3.2), 1.2, 0.12));
     for (const a of [-half + 1, 0, half - 1]) B.add(M.blackIron, beam(P(a, o0 - 4.6, d.pos.y + 3.2), P(a, o0 - 4.6, y - 2.7), 0.06, 0.06));
-    for (const a of [-12, 12]) { const q = P(a, o0 - 4.6, d.pos.y + 4.4); this.lampPositions.push(new THREE.Vector3(q.x, q.y, q.z)); B.add(this.bulbs, placed(new THREE.SphereGeometry(0.15, 6, 4), q.x, q.y, q.z)); B.add(M.blackIron, placed(new THREE.CylinderGeometry(0.03, 0.03, 1.2, 4), q.x, q.y - 0.6, q.z)); }
+    for (const a of [-12, 12]) { const q = P(a, o0 - 4.6, d.pos.y + 4.4); this.lampPositions.push(new THREE.Vector3(q.x, q.y, q.z)); B.add(this.poolMat, this.pool(q.x, d.pos.y + 3.29, q.z, 2.2)); B.add(this.bulbs, placed(new THREE.SphereGeometry(0.15, 6, 4), q.x, q.y, q.z)); B.add(M.blackIron, placed(new THREE.CylinderGeometry(0.03, 0.03, 1.2, 4), q.x, q.y - 0.6, q.z)); }
   }
 
   /** Halle aux marchandises : comptoirs des sociétés et réception sous une voûte de cuivre. */
@@ -1070,6 +1081,7 @@ export class CityView {
       B.add(M.blackIron, placed(new THREE.CylinderGeometry(0.02, 0.02, 2.2, 4), lamp.x, y + 6.4, lamp.z));
       B.add(M.copper, placed(new THREE.ConeGeometry(0.55, 0.4, 10, 1, true), lamp.x, y + 5.3, lamp.z));
       B.add(this.bulbs, placed(new THREE.SphereGeometry(0.16, 8, 6), lamp.x, y + 5.05, lamp.z));
+      B.add(this.poolMat, this.pool(lamp.x, y + 0.03, lamp.z, 4.5));
       this.lampPositions.push(lamp.setY(y + 5));
     };
     counter(lat(H.office[0]), 'BUREAU DES AFFRÈTEMENTS', `Toutes les sociétés de ${c.name}`, 'offers', 0);
@@ -1097,6 +1109,8 @@ export class CityView {
     const lit = night > 0.35 ? 1 : 0;
     for (const m of this.windowMats) m.emissiveIntensity = lit * 1.6;
     this.bulbs.emissiveIntensity = 0.15 + lit * 4;
+    this.poolMat.opacity = 0.55 * Math.min(1, Math.max(0, (night - 0.3) * 4));
+    this.poolMat.visible = this.poolMat.opacity > 0.001;
     const h = hours % 12, min = (hours % 1) * 60;
     for (const c of this.clocks) {
       c.hour.rotation.z = -(h / 12) * Math.PI * 2;
@@ -1122,13 +1136,21 @@ export class CityView {
       // un peu en avant de la cage, pour qu'elle ne masque pas sa propre lueur
       b.sprite.position.copy(cam).addScaledVector(tmp, Math.min(d - 1.6, 11000) / Math.max(d, 1));
       m.depthTest = true;
-      m.opacity = (0.45 + 0.55 * night) * dusk * Math.min(1, (d - 80) / 400);
-      const sc = 0.05 + 0.03 * night;
+      // l'éclat décroît avec la distance : un phare lointain n'est plus qu'une pointe pâle
+      const atten = 1 / (1 + d / 1800);
+      m.opacity = (0.45 + 0.55 * night) * dusk * Math.min(1, (d - 80) / 400) * (0.15 + 0.85 * atten);
+      const sc = (0.05 + 0.03 * night) * (0.45 + 0.55 * atten);
       b.sprite.scale.set(sc, sc, 1);
     }
   }
 
   /** Lampes proches seulement (tri bon marché). */
+  private pool(x: number, y: number, z: number, r: number) {
+    const geo = new THREE.PlaneGeometry(r * 2, r * 2);
+    geo.rotateX(-Math.PI / 2); geo.translate(x, y, z);
+    return geo;
+  }
+
   lampsNear(cam: THREE.Vector3, r: number): THREE.Vector3[] {
     const r2 = r * r;
     return this.lampPositions.filter((p) => (p.x - cam.x) ** 2 + (p.z - cam.z) ** 2 < r2);

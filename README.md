@@ -64,7 +64,10 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
 - **Chaufferie, deux circuits** : pelletez le charbon de la soute vers le foyer (40 kg au
   plus dans le feu), alimentez la chaudière avec l'injecteur. Le **tirage est automatique** :
   un petit **régulateur à boules** devant la chaudière tourne avec la vapeur, ses boules
-  s'écartent quand la pression monte et ferment le registre d'air, pour tenir **12 bar**. La chaudière est le **circuit primaire
+  s'écartent quand la pression monte et ferment le registre d'air, pour tenir **12 bar**
+  (on l'entend chuinter de près). Sa **molette de tarage** (violette) règle la pression tenue
+  de 6 à 15 bar. Le levier rouge **TIRAGE FERMÉ** ferme le registre en grand : privé d'air,
+  le feu s'étouffe en une trentaine de secondes et le charbon restant ne brûle plus. La chaudière est le **circuit primaire
   haute pression** (cadran « Haute pression », 0–20 bar, soupape à 15 bar) ; un thermomètre
   « Eau chaudière » donne la température de l'eau. Un **détendeur taré à 7 bar** remplit un
   **réservoir détendu** (cadran « Vapeur détendue », répété au pupitre sous le nom « Vapeur
@@ -74,7 +77,9 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   d'eau : la chaudière explose.
 - **Le dirigeable** : de la proue à la poupe, poste de pilotage (barre au centre sur une
   petite estrade qui dégage la vue au-dessus des cadrans, pupitre
-  « ballon » à bâbord, pupitre « propulsion » à tribord, tableau d'instruments devant),
+  « ballon » à bâbord, pupitre « propulsion » à tribord, tableau d'instruments devant ;
+  les cadrans qui seraient cachés par la roue sont sur deux tableaux latéraux, derrière
+  les pupitres : BALLON à bâbord — température, gaz, lest — et ROUTE à tribord — vitesse, cap),
   pont de chargement, écoutille et escalier vers les quartiers (couchette, coffre, bureau
   et livre de bord), puis la chaufferie (soute, foyer, chaudière, alternateur, machine).
 - **Portance (montgolfière)** : le ballon porte parce que son air est plus chaud que l'air
@@ -185,8 +190,10 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   À bord : baromètre et anémomètre aux deux bouts du tableau, fanion de proue (vent
   apparent), bulletin dans le carnet de bord ; à quai, le baromètre est affiché à la réception.
 - **Monde vivant** : cycle jour/nuit (1 h de jeu = 2 min), habitants aux routines
-  (travail, taverne, retour chez soi), dirigeables marchands PNJ, réverbères. Les phares
-  ne s'allument qu'au crépuscule.
+  (travail, taverne, retour chez soi), dirigeables marchands PNJ, réverbères (leur flaque
+  de lumière au sol se voit de loin). Les phares ne s'allument qu'au crépuscule et pâlissent
+  avec la distance. La météo évolue lentement : dépressions, cellules et nuages dérivent
+  sans hâte.
 
 ## Architecture
 

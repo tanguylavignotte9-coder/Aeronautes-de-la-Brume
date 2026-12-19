@@ -16,7 +16,9 @@ export interface ShipControls {
   ventValve: number;    // soupape du ballon (laisse fuir l'air chaud)
   ballastValve: number; // vidange du lest
   mooringArmed?: boolean; // levier d'amarrage enclenché : amarre seul à l'approche d'un quai
-  damper: number;       // registre d'air du foyer
+  damper: number;       // registre d'air du foyer (piloté par le régulateur à boules)
+  governorSet: number; // tarage du régulateur (bar)
+  damperShut: boolean; // levier de fermeture forcée du tirage
   injector: number;     // eau d'alimentation -> chaudière
   alternator: number;   // vapeur -> alternateur
   doorOpen: boolean;    // porte du foyer

@@ -188,7 +188,7 @@ export function stepWeather(w: WorldState, ctx: WeatherCtx) {
   // ----- pression : marche aléatoire de la tendance, rappel vers 1013 -----
   // passage de dépressions et d'anticyclones (cycles de ~40 min réelles) + aléas
   if (w.tick % 600 === 0) {
-    const ts = w.tick * DT;
+    const ts = w.tick * DT * 0.5; // évolutions synoptiques deux fois plus lentes
     const cy = W.cycle ?? { p1: 2400, p2: 870, ph1: 1.57, ph2: 0 };
     const target = 1010 + 15 * Math.sin((ts / cy.p1) * Math.PI * 2 + cy.ph1) + 7 * Math.sin((ts / cy.p2) * Math.PI * 2 + cy.ph2);
     W.trend = W.trend * 0.7 + 0.3 * ((target - W.pressure) * 0.9 + ctx.rng.range(-1.5, 1.5));
@@ -199,11 +199,11 @@ export function stepWeather(w: WorldState, ctx: WeatherCtx) {
   const low = clamp((1018 - W.pressure) / 25, 0, 1);
   const falling = clamp(-W.trend / 3, 0, 1);
   const wantCover = clamp(0.1 + low * 0.85 + falling * 0.2, 0, 1);
-  W.cover += (wantCover - W.cover) * DT * 0.01;
+  W.cover += (wantCover - W.cover) * DT * 0.005;
   const wantSpeed = 2.5 + low * 11 + falling * 3;
-  W.windSpeed += (wantSpeed - W.windSpeed) * DT * 0.01;
+  W.windSpeed += (wantSpeed - W.windSpeed) * DT * 0.005;
   // le vent tourne lentement (et vire quand la pression chute)
-  W.windDir += (0.004 + falling * 0.01) * DT * Math.sin(w.tick * DT * 0.0021 + 1) + falling * 0.0008 * DT;
+  W.windDir += (0.002 + falling * 0.005) * DT * Math.sin(w.tick * DT * 0.00105 + 1) + falling * 0.0004 * DT;
 
   // ----- cellules -----
   const windVec = v3(Math.cos(W.windDir) * W.windSpeed, 0, Math.sin(W.windDir) * W.windSpeed);
@@ -212,8 +212,8 @@ export function stepWeather(w: WorldState, ctx: WeatherCtx) {
     const k = clamp(c.age / c.life, 0, 1);
     c.power = c.peak * Math.pow(Math.sin(k * Math.PI), 0.6);
     // les cellules dérivent avec le vent du niveau des nuages (plus fort)
-    c.x += windVec.x * 1.4 * DT;
-    c.z += windVec.z * 1.4 * DT;
+    c.x += windVec.x * 0.6 * DT;
+    c.z += windVec.z * 0.6 * DT;
     if (c.kind === 'storm' && c.power > 0.45) {
       c.bolt -= DT;
       if (c.bolt <= 0) {
@@ -225,7 +225,7 @@ export function stepWeather(w: WorldState, ctx: WeatherCtx) {
   }
   W.cells = W.cells.filter((c) => c.age < c.life);
   // naissance : plus fréquente par basse pression, orages seulement quand elle est basse
-  if (w.tick % 300 === 0 && W.cells.length < 6) {
+  if (w.tick % 600 === 0 && W.cells.length < 6) {
     const chance = 0.004 + Math.pow(low, 1.5) * 0.12 + falling * 0.03;
     const ev = ctx.rng.chance(chance) ? pickEvent(ctx.rng, W.pressure, low) : null;
     if (ev) {
@@ -237,7 +237,7 @@ export function stepWeather(w: WorldState, ctx: WeatherCtx) {
       W.cells.push({
         id: W.nextCell++, kind: ev.kind,
         x: anchor.x + ux * up - uz * side, z: anchor.z + uz * up + ux * side,
-        r: ev.r, power: 0, peak: ev.peak, age: 0, life: ev.life,
+        r: ev.r, power: 0, peak: ev.peak, age: 0, life: ev.life * 2, // naissent et meurent lentement
         bolt: ctx.rng.range(3, 10),
       });
     }

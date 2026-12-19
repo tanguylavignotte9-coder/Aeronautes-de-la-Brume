@@ -445,6 +445,11 @@ export class Simulation {
         }
         break;
       case 'whistle': c.whistle = 1.4; break;
+      case 'damper':
+        c.damperShut = !c.damperShut;
+        this.emit('clank', localToWorld(d.pos, s.pos, s.yaw));
+        this.log(p, c.damperShut ? 'Tirage fermé : le feu va s\'étouffer.' : 'Tirage rendu au régulateur.');
+        break;
       case 'lights': c.lights = !c.lights; this.emit('clank', localToWorld(d.pos, s.pos, s.yaw)); break;
       case 'chest': c.chestOpen = !c.chestOpen; this.emit('clank', localToWorld(d.pos, s.pos, s.yaw)); break;
       case 'helm': {

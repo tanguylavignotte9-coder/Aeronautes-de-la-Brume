@@ -130,10 +130,10 @@ export const SHIP_COLLIDERS: BoxDef[] = buildColliders();
 export type ShipControlKind =
   | 'helm' | 'throttle' | 'reverser' | 'mooring' | 'lights' | 'whistle'
   | 'pilotLight' | 'burnerReg' | 'burnerMain' | 'ventValve' | 'ballastValve'
-  | 'furnace' | 'coalBunker' | 'damper' | 'injector' | 'alternator'
+  | 'furnace' | 'coalBunker' | 'damper' | 'governorSet' | 'injector' | 'alternator'
   | 'bunk' | 'chest' | 'ledger';
 
-export type ContinuousKey = 'rudder' | 'throttle' | 'burnerReg' | 'burnerMain' | 'ventValve' | 'ballastValve' | 'damper' | 'injector' | 'alternator';
+export type ContinuousKey = 'rudder' | 'throttle' | 'burnerReg' | 'burnerMain' | 'ventValve' | 'ballastValve' | 'damper' | 'injector' | 'alternator' | 'governorSet';
 
 export interface ShipControlDef {
   kind: ShipControlKind;
@@ -176,6 +176,8 @@ export const SHIP_CONTROLS: ShipControlDef[] = [
   { kind: 'whistle', pos: { x: 0.55, y: 2.05, z: -6.9 }, facing: 0, radius: 0.13, label: 'SIFFLET', hint: 'Tirer', interaction: 'click', model: 'cord', plaque: { down: -0.33, out: -0.02 } },
   // chaufferie (faces tournées vers l'avant du navire)
   { kind: 'furnace', pos: { x: 0, y: 0.75, z: 4.6 }, facing: Math.PI, radius: 0.32, label: 'FOYER', hint: 'Charbon · porte · allumer', interaction: 'click', model: 'none', plaque: { down: -0.48, out: 0.02 } },
+  { kind: 'governorSet', pos: { x: -0.95, y: 0.86, z: 4.3 }, facing: Math.PI, radius: 0.11, label: 'TARAGE', hint: 'Pression tenue : 6 à 15 bar', interaction: 'drag', axis: 'x', continuous: { key: 'governorSet', min: 6, max: 15 }, model: 'wheel', plaque: { down: 0.3, out: 0.06, w: 0.26 } },
+  { kind: 'damper', pos: { x: -1.4, y: 0.95, z: 4.45 }, facing: Math.PI, radius: 0.13, label: 'TIRAGE FERMÉ', hint: 'Étouffer le foyer', interaction: 'click', model: 'lever', plaque: { down: 0.32, out: 0.06, w: 0.28 } },
   { kind: 'injector', pos: { x: 0.8, y: 0.95, z: 4.5 }, facing: Math.PI, radius: 0.15, label: 'INJECTEUR', hint: 'Eau → chaudière', interaction: 'drag', axis: 'x', continuous: { key: 'injector', min: 0, max: 1 }, model: 'wheel', plaque: { down: 0.27, out: 0.14 } },
   { kind: 'coalBunker', pos: { x: -2.3, y: 1.2, z: 3.2 }, facing: Math.PI / 2, radius: 0.55, label: 'SOUTE À CHARBON', hint: 'Prendre une pelletée', interaction: 'click', model: 'none', plaque: { down: 0.55, out: 0.86 } },
   { kind: 'alternator', pos: { x: 2.35, y: 1.07, z: 3.2 }, facing: -Math.PI / 2, radius: 0.15, label: 'ALTERNATEUR', hint: 'Vapeur → électricité', interaction: 'drag', axis: 'x', continuous: { key: 'alternator', min: 0, max: 1 }, model: 'wheel', plaque: { down: 0.6, out: 0.57 } },
@@ -195,14 +197,24 @@ export const CRATE_SIZE = 1.1;
 
 /** Instruments (rendu uniquement). */
 const GX = (i: number) => -0.96 + i * 0.24;
+/** Tableaux latéraux, debout derrière les pupitres (dégagés de la barre). */
+export const SIDE_BOARDS = [LEFT, RIGHT].map((k) => {
+  const n = { x: Math.sin(k.yaw), z: Math.cos(k.yaw) }, a = { x: Math.cos(k.yaw), z: -Math.sin(k.yaw) };
+  return { x: k.x - n.x * 0.3, y: 1.52, z: k.z - n.z * 0.3, yaw: k.yaw, n, a };
+});
+const SB = (side: 0 | 1, u: number) => {
+  const b = SIDE_BOARDS[side];
+  return { x: b.x + b.a.x * u + b.n.x * 0.03, y: b.y, z: b.z + b.a.z * u + b.n.z * 0.03 };
+};
 export const SHIP_GAUGES = {
   altimeter: { x: GX(0), y: 1.25, z: -8.33 },
   variometer: { x: GX(1), y: 1.25, z: -8.33 },
-  airspeed: { x: GX(2), y: 1.25, z: -8.33 },
-  heading: { x: GX(3), y: 1.25, z: -8.33 },
-  envelopeTemp: { x: GX(4), y: 1.25, z: -8.33 },
-  fuel: { x: GX(5), y: 1.25, z: -8.33 },
-  ballast: { x: GX(6), y: 1.25, z: -8.33 },
+  // tableau bâbord : ballon ; tableau tribord : route
+  envelopeTemp: SB(0, -0.27),
+  fuel: SB(0, 0),
+  ballast: SB(0, 0.27),
+  airspeed: SB(1, -0.14),
+  heading: SB(1, 0.14),
   pressureRepeater: { x: GX(7), y: 1.25, z: -8.33 },
   battery: { x: GX(8), y: 1.25, z: -8.33 },
   barometer: { x: -1.38, y: 1.25, z: -8.33 },

@@ -81,7 +81,7 @@ export class Environment {
         uniform sampler2D noise; uniform float time, layer, light, hazeDensity; uniform vec3 color, shade, camPos, hazeCol; uniform vec2 drift; varying vec3 vW;
         void main(){
           vec2 uv = vW.xz / 900.0 + drift * (1.0 + layer * 0.15) + layer * 0.37;
-          float n = texture2D(noise, uv).r * 0.6 + texture2D(noise, uv * 3.7 + drift * 2.2 + vec2(time * 0.0007, time * 0.0004)).r * 0.4;
+          float n = texture2D(noise, uv).r * 0.6 + texture2D(noise, uv * 3.7 + drift * 2.2 + vec2(time * 0.00035, time * 0.0002)).r * 0.4;
           float a = smoothstep(0.25 + layer * 0.08, 0.75, n);
           float dist = length(vW.xz - camPos.xz);
           a *= 0.55 + 0.45 * smoothstep(5000.0, 200.0, dist);
@@ -124,7 +124,7 @@ export class Environment {
         uniform sampler2D noise; uniform vec2 drift; uniform vec3 camPos, lit, dark, hazeCol; uniform float cover, top, hazeDensity, time; varying vec3 vW;
         void main(){
           vec2 uv = vW.xz / 2600.0 + drift;
-          float n = texture2D(noise, uv).r * 0.55 + texture2D(noise, uv * 2.9 + 0.31 + drift * 0.6).r * 0.3 + texture2D(noise, uv * 9.0 + drift * 1.4 + time * 0.0002).r * 0.15;
+          float n = texture2D(noise, uv).r * 0.55 + texture2D(noise, uv * 2.9 + 0.31 + drift * 0.6).r * 0.3 + texture2D(noise, uv * 9.0 + drift * 1.4 + time * 0.0001).r * 0.15;
           float th = 1.0 - cover;
           float a = smoothstep(th - 0.06, th + 0.12, n);
           // vu du dessous, les masses épaisses sont sombres, les bords translucides et clairs
@@ -231,8 +231,8 @@ export class Environment {
       // vent de surface lissé sur ~20 s : les rafales locales ne secouent pas toute la mer de brume
       const k = 1 - Math.exp(-dt / 20);
       this.fogWind.x += (wind.x - this.fogWind.x) * k; this.fogWind.y += (wind.z - this.fogWind.y) * k;
-      this.fogDrift.x += this.fogWind.x * dt * 0.0006; this.fogDrift.y += this.fogWind.y * dt * 0.0006;
-      this.cloudDrift.x += (this.fogWind.x * 2.2 * dt) / 2600; this.cloudDrift.y += (this.fogWind.y * 2.2 * dt) / 2600;
+      this.fogDrift.x += this.fogWind.x * dt * 0.0003; this.fogDrift.y += this.fogWind.y * dt * 0.0003;
+      this.cloudDrift.x += (this.fogWind.x * 1.0 * dt) / 2600; this.cloudDrift.y += (this.fogWind.y * 1.0 * dt) / 2600;
     }
     {
       // le plafond file avec le courant d'altitude, plus vite que la brume
