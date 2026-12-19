@@ -92,7 +92,7 @@ function routeGraph(sites: CitySite[]): [number, number][] {
   const has = (i: number, j: number) => edges.some(([a, b]) => (a === i && b === j) || (a === j && b === i));
   for (let i = 0; i < n; i++) {
     const order = [...Array(n).keys()].filter((j) => j !== i).sort((a, b) => dist(i, a) - dist(i, b));
-    for (const j of order.slice(0, 2)) if (!has(i, j) && dist(i, j) < 7500) edges.push([i, j]);
+    for (const j of order.slice(0, 3)) if (!has(i, j) && dist(i, j) < 9000) edges.push([i, j]);
   }
   return edges;
 }
@@ -104,7 +104,7 @@ export function buildTerrain(seed: number, sites: CitySite[]): Terrain {
   // aiguilles rocheuses isolées, en dehors des villes
   const needles: Terrain['needles'] = [];
   let k = 0;
-  while (needles.length < 46 && k < 4000) {
+  while (needles.length < 34 && k < 4000) {
     k++;
     const x = (hash2(k, 1, s0) * 2 - 1) * 9400, z = (hash2(k, 2, s0) * 2 - 1) * 9400;
     if (sites.some((c) => Math.hypot(c.x - x, c.z - z) < c.r + 700)) continue;
@@ -113,12 +113,12 @@ export function buildTerrain(seed: number, sites: CitySite[]): Terrain {
   for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
     const x = -T_HALF + i * T_RES, z = -T_HALF + j * T_RES;
     // massifs : un masque à grande échelle décide où se dressent les chaînes
-    const mask = smooth(0.3, 0.58, fbm(x / 6500 + 3.1, z / 6500 - 1.7, 3, s0));
+    const mask = smooth(0.38, 0.66, fbm(x / 6500 + 3.1, z / 6500 - 1.7, 3, s0));
     const r = ridged(x / 2400, z / 2400, 5, s0 + 101);
     const hills = fbm(x / 700, z / 700, 3, s0 + 202);
-    let y = T_FLOOR + 40 + hills * 70 + mask * (Math.pow(r, 1.35) * 760);
+    let y = T_FLOOR + 40 + hills * 70 + mask * (Math.pow(r, 1.4) * 700);
     // contreforts : même hors des massifs, de longues échines affleurent la brume
-    y += (1 - mask) * Math.max(0, r - 0.45) * 420;
+    y += (1 - mask) * Math.max(0, r - 0.6) * 320;
     for (const nd of needles) {
       const d = Math.hypot(x - nd.x, z - nd.z);
       if (d < nd.r * 2.2) y = Math.max(y, T_FLOOR + (nd.top - T_FLOOR) * Math.pow(Math.max(0, 1 - d / (nd.r * 2.2)), 1.6));

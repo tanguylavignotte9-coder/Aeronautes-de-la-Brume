@@ -95,10 +95,10 @@ précédent capitaine, dans les quartiers, résume la conduite du navire.
   le ponton au flanc du navire amarré.
 - **Brume** : sous l'altitude 0 la coque se corrode, l'enveloppe se ronge, et l'on suffoque.
 - **Le monde** : environ 20 × 20 km de mer de brume, d'où émergent de vieilles chaînes de
-  montagnes (cimes jusqu'à ~580 m), des aiguilles rocheuses isolées, plus de 1 300 ruines
+  montagnes en massifs séparés de larges bassins (cimes jusqu'à ~500 m), des aiguilles rocheuses isolées, près de 1 700 ruines
   (anciens quartiers en amas, tours isolées) et neuf « cités mortes » de colosses à gradins
   (150 à 360 m) reliés de passerelles effondrées et de câbles pendants. Dix villes perchées,
-  de 2 à 10 km les unes des autres, sont reliées par des **couloirs** : des vallées noyées de
+  de 2 à 10 km les unes des autres, sont reliées par 19 **couloirs** (chaque ville a plusieurs itinéraires possibles, et l'on peut aussi contourner les massifs par les bassins) : des vallées noyées de
   brume, sinueuses, entre des murailles de roche, praticables vers 130 m. Le ciel est plus
   profond, la brume plus sombre, et la vue porte à 5–6 km : on voit les massifs à l'horizon.
 - **Le plafond** : vers 250–330 m s'étend une couche de nuages trouée. Au-dessus de 210 m
