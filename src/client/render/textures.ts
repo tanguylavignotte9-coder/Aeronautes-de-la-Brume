@@ -16,27 +16,6 @@ function tex(c: HTMLCanvasElement, repeat = true, srgb = true): THREE.CanvasText
   return t;
 }
 
-export function planksTexture(base = '#7a5a3c'): THREE.CanvasTexture {
-  const [c, g] = canvas(256, 256);
-  const rng = new Rng(11);
-  g.fillStyle = base; g.fillRect(0, 0, 256, 256);
-  for (let y = 0; y < 256; y += 32) {
-    for (let x = (y / 32) % 2 ? -64 : 0; x < 256; x += 128) {
-      const l = rng.range(-18, 18);
-      g.fillStyle = `rgba(${l > 0 ? 255 : 0},${l > 0 ? 220 : 0},${l > 0 ? 180 : 0},${Math.abs(l) / 120})`;
-      g.fillRect(x, y, 128, 32);
-      g.strokeStyle = 'rgba(20,10,5,0.7)'; g.lineWidth = 2; g.strokeRect(x, y, 128, 32);
-      for (let k = 0; k < 6; k++) {
-        g.strokeStyle = `rgba(30,15,8,${rng.range(0.05, 0.2)})`; g.lineWidth = 1;
-        g.beginPath(); const yy = y + rng.range(3, 29); g.moveTo(x, yy); g.bezierCurveTo(x + 40, yy + rng.range(-3, 3), x + 80, yy + rng.range(-3, 3), x + 128, yy); g.stroke();
-      }
-      g.fillStyle = 'rgba(20,20,20,0.8)';
-      g.fillRect(x + 4, y + 14, 3, 3); g.fillRect(x + 121, y + 14, 3, 3);
-    }
-  }
-  return tex(c);
-}
-
 export function brickTexture(base = '#6b3a2c'): THREE.CanvasTexture {
   const [c, g] = canvas(256, 256);
   const rng = new Rng(5);
@@ -47,21 +26,6 @@ export function brickTexture(base = '#6b3a2c'): THREE.CanvasTexture {
     g.fillRect(x + 1, y + 1, 30, 14);
   }
   grime(g, rng, 256, 256, 0.25);
-  return tex(c);
-}
-
-export function metalTexture(base: string, seed = 3, rust = 0.3): THREE.CanvasTexture {
-  const [c, g] = canvas(256, 256);
-  const rng = new Rng(seed);
-  g.fillStyle = base; g.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 400; i++) {
-    g.fillStyle = `rgba(${rng.chance(rust) ? '110,50,20' : '0,0,0'},${rng.range(0.03, 0.12)})`;
-    const r = rng.range(2, 18);
-    g.beginPath(); g.arc(rng.range(0, 256), rng.range(0, 256), r, 0, Math.PI * 2); g.fill();
-  }
-  // rivets
-  g.fillStyle = 'rgba(0,0,0,0.35)';
-  for (let x = 8; x < 256; x += 32) { g.fillRect(x, 6, 4, 4); g.fillRect(x, 246, 4, 4); }
   return tex(c);
 }
 
@@ -82,132 +46,187 @@ export function envelopeTexture(): THREE.CanvasTexture {
   return tex(c);
 }
 
-/** Façade : fenêtres (couleur) + carte émissive (fenêtres allumées la nuit). */
-export function facadeTextures(seed: number, wall: string, lit = 0.45): { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture } {
-  const [c, g] = canvas(256, 256);
-  const [ce, ge] = canvas(256, 256);
-  const rng = new Rng(seed);
-  g.fillStyle = wall; g.fillRect(0, 0, 256, 256);
-  ge.fillStyle = '#000'; ge.fillRect(0, 0, 256, 256);
-  grime(g, rng, 256, 256, 0.3);
-  for (let y = 12; y < 256; y += 32) for (let x = 10; x < 256; x += 32) {
-    g.fillStyle = '#1a1714'; g.fillRect(x, y, 14, 20);
-    g.fillStyle = 'rgba(150,140,110,0.25)'; g.fillRect(x + 1, y + 1, 5, 18);
-    g.fillStyle = '#2a2620'; g.fillRect(x - 2, y + 20, 18, 3);
-    if (rng.chance(lit)) {
-      const warm = rng.range(0.7, 1);
-      ge.fillStyle = `rgb(${Math.round(255 * warm)},${Math.round(170 * warm)},${Math.round(80 * warm)})`;
-      ge.fillRect(x, y, 14, 20);
-    }
-  }
-  return { map: tex(c), emissive: tex(ce) };
-}
-
 /** Façade de brique noircie : fenêtres cintrées à encadrement de pierre, volets, gouttières de suie. */
 export type FacadeStyle = 'brick' | 'stone' | 'plaster' | 'planks';
 
-export function brickFacadeTextures(seed: number, base: string, lit = 0.4): { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture } {
-  return styledFacadeTextures(seed, base, lit, 'brick');
-}
+/** Fenêtre d'une travée (cellule de 64×64) : largeur, hauteur, haut de l'ouverture. */
+export const windowSpec = (style: FacadeStyle) => ({ w: style === 'planks' ? 20 : style === 'brick' ? 22 : 20, h: style === 'planks' ? 26 : style === 'brick' ? 36 : 38, top: style === 'planks' ? 16 : 12 });
 
-/** Façades : brique, pierre de taille, enduit ou planches goudronnées ; fenêtres assorties. */
 export function styledFacadeTextures(seed: number, base: string, lit: number, style: FacadeStyle): { map: THREE.CanvasTexture; emissive: THREE.CanvasTexture } {
-  const [c, g] = canvas(256, 256);
+  const [c, g] = canvas(512, 512);
   const [ce, ge] = canvas(256, 256);
+  g.scale(2, 2);
   const rng = new Rng(seed);
   ge.fillStyle = '#000'; ge.fillRect(0, 0, 256, 256);
+  const mould = (y: number, col: string) => { g.fillStyle = col; g.fillRect(0, y, 256, 3); g.fillStyle = 'rgba(255,240,210,0.18)'; g.fillRect(0, y, 256, 0.5); g.fillStyle = 'rgba(0,0,0,0.4)'; g.fillRect(0, y + 3, 256, 1); };
   if (style === 'brick') {
-    g.fillStyle = '#2a201b'; g.fillRect(0, 0, 256, 256);
-    for (let y = 0; y < 256; y += 4) {
-      const off = (y / 4) % 2 ? 4 : 0;
-      for (let x = -off; x < 256; x += 8) { g.fillStyle = shade(base, rng.range(-14, 12)); g.fillRect(x + 1, y + 1, 7, 3); }
-    }
-    g.fillStyle = 'rgba(120,108,92,0.9)';
-    for (let y = 60; y < 256; y += 64) g.fillRect(0, y, 256, 4);
+    g.fillStyle = shade(base, -38); g.fillRect(0, 0, 256, 256);
+    for (let y = 0; y < 256; y += 2) for (let x = (y / 2) % 2 ? -2.5 : 0; x < 256; x += 5.12) { g.fillStyle = shade(base, rng.range(-15, 13)); g.fillRect(x + 0.4, y + 0.3, 4.6, 1.6); }
+    for (let y = 61; y < 256; y += 64) mould(y - 0.5, '#8d7f6c');
   } else if (style === 'stone') {
-    g.fillStyle = shade(base, -40); g.fillRect(0, 0, 256, 256);
-    for (let y = 0; y < 256; y += 16) {
-      const off = (y / 16) % 2 ? 16 : 0;
-      for (let x = -off; x < 256; x += 32) { g.fillStyle = shade(base, rng.range(-12, 10)); g.fillRect(x + 1, y + 1, 31, 15); }
+    g.fillStyle = shade(base, -34); g.fillRect(0, 0, 256, 256);
+    for (let y = 0; y < 256; y += 8) for (let x = (y / 8) % 2 ? -8 : 0; x < 256; x += 16) {
+      g.fillStyle = shade(base, rng.range(-9, 8)); g.fillRect(x + 0.5, y + 0.5, 15.5, 7.5);
+      g.fillStyle = 'rgba(255,245,225,0.10)'; g.fillRect(x + 0.5, y + 0.5, 15.5, 0.6);
     }
-    // corniches moulurées
-    for (let y = 60; y < 256; y += 64) { g.fillStyle = shade(base, 22); g.fillRect(0, y - 1, 256, 5); g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(0, y + 4, 256, 2); }
+    for (let y = 60; y < 256; y += 64) mould(y, shade(base, 22));
   } else if (style === 'plaster') {
     g.fillStyle = base; g.fillRect(0, 0, 256, 256);
-    for (let k = 0; k < 900; k++) { g.fillStyle = shade(base, rng.range(-16, 10)); g.fillRect(rng.range(0, 256), rng.range(0, 256), rng.range(2, 9), rng.range(2, 7)); }
-    // enduit tombé : la brique apparaît
-    for (let k = 0; k < 5; k++) {
-      const x = rng.range(0, 230), y = rng.range(0, 230);
-      g.fillStyle = '#6a3a2a';
-      for (let yy = 0; yy < 18; yy += 4) for (let xx = (yy / 4) % 2 ? 0 : 4; xx < 24; xx += 8) g.fillRect(x + xx, y + yy, 7, 3);
+    for (let k = 0; k < 260; k++) {
+      const x = rng.range(0, 256), y = rng.range(0, 256), r = rng.range(5, 22), col = rng.chance(0.5) ? '255,245,220' : '50,40,28';
+      const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, `rgba(${col},0.07)`); gr.addColorStop(1, `rgba(${col},0)`); g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
     }
-    g.fillStyle = shade(base, -30); for (let y = 62; y < 256; y += 64) g.fillRect(0, y, 256, 3);
+    // enduit tombé, contours irréguliers : la brique apparaît
+    for (let k = 0; k < 4; k++) {
+      const x = rng.range(16, 226), y = Math.floor(rng.range(0, 4)) * 64 + rng.range(50, 56);
+      for (let yy = 0; yy < 12; yy += 2) { const in0 = Math.abs(yy - 6) * rng.range(0.4, 1); for (let xx = in0 + ((yy / 2) % 2 ? 2.5 : 0); xx < 20 - in0; xx += 5) { g.fillStyle = shade('#74422f', rng.range(-12, 12)); g.fillRect(x + xx, y + yy, 4.6, 1.6); } }
+    }
+    for (let y = 61; y < 256; y += 64) mould(y - 0.5, shade(base, -22));
   } else {
-    // planches verticales goudronnées, tôles rapiécées
+    // planches verticales goudronnées, couvre-joints, tôles rapiécées
     g.fillStyle = '#1a1410'; g.fillRect(0, 0, 256, 256);
-    for (let x = 0; x < 256; x += 10) { g.fillStyle = shade(base, rng.range(-18, 14)); g.fillRect(x + 1, 0, 9, 256); }
-    for (let k = 0; k < 7; k++) {
-      const x = rng.range(0, 220), y = rng.range(0, 220), w = rng.range(20, 50), h = rng.range(20, 40);
-      g.fillStyle = shade('#6a6458', rng.range(-20, 10)); g.fillRect(x, y, w, h);
-      g.fillStyle = 'rgba(120,60,30,0.5)'; g.fillRect(x, y + h - 6, w, 6);
-      g.fillStyle = 'rgba(0,0,0,0.3)'; for (let xx = x; xx < x + w; xx += 4) g.fillRect(xx, y, 1, h);
+    for (let x = 0; x < 256; x += 8) {
+      const l = rng.range(-14, 12); g.fillStyle = shade(base, l); g.fillRect(x + 0.6, 0, 7.4, 256);
+      for (let k = 0; k < 4; k++) { g.fillStyle = `rgba(${rng.chance(0.4) ? '255,220,170' : '15,8,4'},0.10)`; g.fillRect(x + rng.range(1, 7), 0, 0.7, 256); }
+      g.fillStyle = 'rgba(15,10,6,0.6)'; for (let y = 6; y < 256; y += 64) { g.fillRect(x + 2, y, 0.9, 0.9); g.fillRect(x + 6, y, 0.9, 0.9); }
+    }
+    for (let k = 0; k < 5; k++) {
+      const x = rng.range(0, 220), y = Math.floor(rng.range(0, 4)) * 64 + rng.range(44, 48), w = rng.range(18, 34), h = rng.range(12, 15);
+      g.fillStyle = shade('#6a6458', rng.range(-16, 8)); g.fillRect(x, y, w, h);
+      g.fillStyle = 'rgba(120,60,30,0.45)'; g.fillRect(x, y + h - 4, w, 4);
+      g.fillStyle = 'rgba(0,0,0,0.3)'; for (let xx = x; xx < x + w; xx += 2.5) g.fillRect(xx, y, 0.8, h);
     }
   }
-  const stone = style === 'stone' || style === 'plaster';
-  for (let y = 14; y < 256; y += 64) for (let x = 20; x < 256; x += 64) {
-    const w = style === 'planks' ? 18 : stone ? 20 : 22, h = style === 'planks' ? 22 : stone ? 38 : 34;
-    const arch = style === 'brick' || (style === 'stone' && (x / 64) % 2 === 0);
-    // encadrement
-    g.fillStyle = style === 'planks' ? '#3a2c20' : style === 'plaster' ? shade(base, 26) : '#8a7c68';
-    g.fillRect(x - 3, y + 6, w + 6, h - 3);
-    if (arch) { g.beginPath(); g.arc(x + w / 2, y + 9, w / 2 + 3, Math.PI, 0); g.fill(); }
-    if (style === 'stone') { g.fillRect(x - 5, y + 2, w + 10, 4); }
-    g.fillStyle = '#16120f';
-    g.fillRect(x, y + 9, w, h - 9);
-    if (arch) { g.beginPath(); g.arc(x + w / 2, y + 9, w / 2, Math.PI, 0); g.fill(); }
-    g.fillStyle = '#3a2c20'; g.fillRect(x + w / 2 - 1, y + 6, 2, h - 6); g.fillRect(x, y + 20, w, 2);
-    g.fillStyle = 'rgba(170,150,110,0.18)'; g.fillRect(x + 2, y + 10, 6, h - 12);
-    g.fillStyle = style === 'planks' ? '#2a2018' : '#9a8c76'; g.fillRect(x - 4, y + h, w + 8, 3);
+  const S = windowSpec(style);
+  for (let cy = 0; cy < 256; cy += 64) for (let cx = 0; cx < 256; cx += 64) {
+    const { w, h } = S, x = cx + 32 - w / 2, y = cy + S.top;
+    const arch = style === 'brick';
+    const hole = (ctx: CanvasRenderingContext2D, e: number) => {
+      ctx.beginPath();
+      if (arch) { ctx.moveTo(x - e, y + h); ctx.lineTo(x - e, y + 9); ctx.arc(x + w / 2, y + 9, w / 2 + e, Math.PI, 0); ctx.lineTo(x + w + e, y + h); ctx.closePath(); }
+      else ctx.rect(x - e, y - e, w + e * 2, h + e);
+      ctx.fill();
+    };
+    // encadrement, claveaux, puis embrasure
+    g.fillStyle = style === 'planks' ? '#4a392a' : style === 'plaster' ? shade(base, 24) : '#94866f'; hole(g, 3);
+    if (arch) { g.strokeStyle = 'rgba(40,30,20,0.45)'; g.lineWidth = 0.5; for (let k = 1; k < 8; k++) { const a = Math.PI + (k / 8) * Math.PI; g.beginPath(); g.moveTo(x + w / 2 + Math.cos(a) * (w / 2), y + 9 + Math.sin(a) * (w / 2)); g.lineTo(x + w / 2 + Math.cos(a) * (w / 2 + 3), y + 9 + Math.sin(a) * (w / 2 + 3)); g.stroke(); } }
+    g.fillStyle = '#0f0c0a'; hole(g, 0);
     const on = rng.chance(lit);
-    if (style === 'plaster' && !on) {
-      // volets ouverts de part et d'autre
-      g.fillStyle = shade(rng.pick(['#4a6a5a', '#6a5a3a', '#5a6a7a']), rng.range(-10, 10));
-      g.fillRect(x - 11, y + 8, 8, h - 8); g.fillRect(x + w + 3, y + 8, 8, h - 8);
-    } else if (rng.chance(0.3) && !on) {
-      g.fillStyle = shade('#3b4a3a', rng.range(-10, 10)); g.fillRect(x, y + 4, w, h - 4);
-      g.fillStyle = 'rgba(0,0,0,0.4)'; for (let k = 0; k < 6; k++) g.fillRect(x, y + 8 + k * 5, w, 1);
+    const shut = !on && rng.chance(0.16);
+    // vitres : un peu de ciel en haut, l'ombre de la pièce en bas, rideaux
+    g.save(); g.beginPath();
+    if (arch) { g.arc(x + w / 2, y + 9, w / 2 - 1.4, Math.PI, 0); g.lineTo(x + w - 1.4, y + h - 1); g.lineTo(x + 1.4, y + h - 1); } else g.rect(x + 1.4, y + 1.4, w - 2.8, h - 2.4);
+    g.clip();
+    const gl = g.createLinearGradient(x, y - 4, x + w, y + h); gl.addColorStop(0, '#76868c'); gl.addColorStop(0.4, '#3d484c'); gl.addColorStop(1, '#1d2222');
+    g.fillStyle = gl; g.fillRect(x, y - 6, w, h + 8);
+    if (rng.chance(0.5)) { g.fillStyle = `rgba(${rng.chance(0.5) ? '214,200,170' : '150,70,50'},0.5)`; g.beginPath(); g.moveTo(x, y - 4); g.lineTo(x + w * 0.42, y - 4); g.quadraticCurveTo(x + w * 0.3, y + h * 0.6, x + 1, y + h * 0.75); g.closePath(); g.fill(); g.beginPath(); g.moveTo(x + w, y - 4); g.lineTo(x + w * 0.58, y - 4); g.quadraticCurveTo(x + w * 0.7, y + h * 0.6, x + w - 1, y + h * 0.75); g.closePath(); g.fill(); }
+    g.restore();
+    // croisillons
+    g.fillStyle = style === 'planks' ? '#5a4632' : style === 'brick' ? '#5b4632' : '#cfc4ad';
+    g.fillRect(x + w / 2 - 0.7, y - (arch ? 1 : 0), 1.4, h + (arch ? 1 : 0)); for (const k of [0.3, 0.62]) g.fillRect(x + 1, y + h * k, w - 2, 1);
+    if (style === 'plaster' || (style === 'stone' && rng.chance(0.3))) {
+      // volets ouverts, lames à claire-voie
+      const col = shade(['#4a6a5a', '#6a5a3a', '#5a6a7a'][seed % 3], rng.range(-6, 6));
+      for (const sx of [x - 12, x + w + 3.5]) { g.fillStyle = col; g.fillRect(sx, y, 8.5, h); g.fillStyle = 'rgba(0,0,0,0.28)'; for (let k = 2; k < h - 2; k += 2.4) g.fillRect(sx + 1.2, y + k, 6, 0.8); }
+    } else if (shut) {
+      g.fillStyle = shade('#3f5242', rng.range(-8, 8)); hole(g, 0);
+      g.fillStyle = 'rgba(0,0,0,0.35)'; for (let k = 6; k < h - 2; k += 2.2) g.fillRect(x + 1, y + k, w - 2, 0.7); g.fillRect(x + w / 2 - 0.4, y, 0.8, h);
     }
+    // appui
+    g.fillStyle = style === 'planks' ? '#3a2c20' : '#a39480'; g.fillRect(x - 4, y + h, w + 8, 2.5); g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(x - 4, y + h + 2.5, w + 8, 1.2);
     if (on) {
-      const warm = rng.range(0.75, 1);
-      ge.fillStyle = `rgb(${Math.round(255 * warm)},${Math.round(165 * warm)},${Math.round(70 * warm)})`;
-      ge.fillRect(x, y + 9, w, h - 9);
-      if (arch) { ge.beginPath(); ge.arc(x + w / 2, y + 9, w / 2, Math.PI, 0); ge.fill(); }
+      const warm = rng.range(0.7, 1);
+      ge.fillStyle = `rgb(${Math.round(255 * warm)},${Math.round(165 * warm)},${Math.round(70 * warm)})`; hole(ge, -1);
+      ge.fillStyle = '#1a0f06'; ge.fillRect(x + w / 2 - 0.7, y - 1, 1.4, h + 1); for (const k of [0.3, 0.62]) ge.fillRect(x, y + h * k, w, 1);
     }
+    // coulures sous l'appui
+    for (const sx of [x - 3, x + w + 1]) { const gr = g.createLinearGradient(0, y + h + 3, 0, y + h + 3 + rng.range(6, 16)); gr.addColorStop(0, 'rgba(20,14,8,0.4)'); gr.addColorStop(1, 'rgba(20,14,8,0)'); g.fillStyle = gr; g.fillRect(sx, y + h + 3, 2, 16); }
   }
-  for (let k = 0; k < 14; k++) {
-    const x = rng.range(0, 256), len = rng.range(30, 160);
-    const grd = g.createLinearGradient(0, 0, 0, len);
-    grd.addColorStop(0, 'rgba(10,8,6,0.45)'); grd.addColorStop(1, 'rgba(10,8,6,0)');
-    g.fillStyle = grd; g.fillRect(x, 0, rng.range(3, 10), len);
+  for (let k = 0; k < 12; k++) {
+    const x = rng.range(0, 250), y = Math.floor(rng.range(0, 4)) * 64, len = rng.range(14, 50), w = rng.range(3, 9);
+    const grd = g.createLinearGradient(0, y, 0, y + len); grd.addColorStop(0, 'rgba(10,8,6,0.3)'); grd.addColorStop(1, 'rgba(10,8,6,0)');
+    g.fillStyle = grd; g.fillRect(x, y, w, len);
   }
-  grime(g, rng, 256, 256, 0.25);
   return { map: tex(c), emissive: tex(ce) };
 }
 
-/** Tuiles (canal) ou tôle ondulée pour les toits. */
-export function roofTexture(kind: 'tile' | 'tin'): THREE.CanvasTexture {
-  const [c, g] = canvas(128, 128);
-  const rng = new Rng(kind === 'tile' ? 41 : 43);
-  if (kind === 'tile') {
-    g.fillStyle = '#4a2a1c'; g.fillRect(0, 0, 128, 128);
-    for (let y = 0; y < 128; y += 8) for (let x = (y / 8) % 2 ? -4 : 0; x < 128; x += 8) {
-      g.fillStyle = shade('#9a5636', rng.range(-26, 14)); g.beginPath(); g.arc(x + 4, y + 2, 4, 0, Math.PI); g.fill(); g.fillRect(x, y, 8, 2);
-    }
-  } else {
-    for (let x = 0; x < 128; x += 4) { g.fillStyle = x % 8 ? '#5e5c56' : '#77746c'; g.fillRect(x, 0, 4, 128); }
-    for (let k = 0; k < 40; k++) { g.fillStyle = `rgba(${rng.int(100, 140)},${rng.int(50, 70)},30,${rng.range(0.2, 0.6)})`; g.fillRect(rng.range(0, 128), rng.range(0, 128), rng.range(4, 20), rng.range(4, 30)); }
+/** Béton d'avant la Brume : 8×8 baies aux vitres crevées, nez de dalle, coulures, fers à nu. */
+export function ruinTexture(seed: number, wall: string): THREE.CanvasTexture {
+  const [c, g] = canvas(512, 512);
+  const rng = new Rng(seed);
+  g.fillStyle = wall; g.fillRect(0, 0, 512, 512);
+  for (let k = 0; k < 260; k++) {
+    const x = rng.range(0, 512), y = rng.range(0, 512), r = rng.range(10, 60), col = rng.chance(0.4) ? '255,245,225' : '20,18,14';
+    const gr = g.createRadialGradient(x, y, 0, x, y, r); gr.addColorStop(0, `rgba(${col},0.09)`); gr.addColorStop(1, `rgba(${col},0)`); g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
   }
-  grime(g, rng, 128, 128, 0.3);
+  for (let y = 0; y < 512; y += 64) {
+    g.fillStyle = shade(wall, 16); g.fillRect(0, y + 57, 512, 6); g.fillStyle = 'rgba(0,0,0,0.45)'; g.fillRect(0, y + 63, 512, 1.5);
+    for (let x = 0; x < 512; x += 64) {
+      const gone = rng.chance(0.14), blind = !gone && rng.chance(0.1);
+      const x0 = x + (gone ? 8 : 17), y0 = y + (gone ? 7 : 15), w = gone ? 48 : 30, h = gone ? 48 : 34;
+      g.fillStyle = 'rgba(0,0,0,0.35)'; g.fillRect(x0 - 2, y0 - 2, w + 4, h + 3);
+      if (blind) { g.fillStyle = shade(wall, -14); g.fillRect(x0, y0, w, h); g.strokeStyle = 'rgba(0,0,0,0.3)'; g.strokeRect(x0 + 3, y0 + 3, w - 6, h - 6); continue; }
+      const gr = g.createLinearGradient(0, y0, 0, y0 + h); gr.addColorStop(0, '#1a1917'); gr.addColorStop(1, '#3a352f'); g.fillStyle = gr; g.fillRect(x0, y0, w, h);
+      if (gone) {
+        // baie arrachée : dalle et fers tordus
+        g.fillStyle = '#4a4138'; g.fillRect(x0, y0 + h - 6, w, 3);
+        g.strokeStyle = '#4a2c1c'; g.lineWidth = 1.4; for (let k = 0; k < 4; k++) { const rx = x0 + rng.range(2, w - 2); g.beginPath(); g.moveTo(rx, y0 + h); g.lineTo(rx + rng.range(-6, 6), y0 + h - rng.range(8, 22)); g.stroke(); }
+        continue;
+      }
+      // éclats de vitre restés au cadre
+      for (let k = 0; k < 3; k++) if (rng.chance(0.6)) {
+        const cx = x0 + (rng.chance(0.5) ? 0 : w), cy = y0 + (rng.chance(0.5) ? 0 : h), dx = cx > x0 ? -1 : 1, dy = cy > y0 ? -1 : 1;
+        g.fillStyle = `rgba(${rng.chance(0.5) ? '130,150,150' : '90,105,100'},0.55)`; g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + dx * rng.range(8, w), cy); g.lineTo(cx + dx * rng.range(2, 14), cy + dy * rng.range(8, 28)); g.lineTo(cx, cy + dy * rng.range(10, h)); g.fill();
+      }
+      g.fillStyle = '#463a30'; if (rng.chance(0.75)) g.fillRect(x0 + w / 2 - 1, y0, 2.4, h); if (rng.chance(0.5)) g.fillRect(x0, y0 + h * 0.42, w, 2);
+      g.fillStyle = shade(wall, 10); g.fillRect(x0 - 3, y0 + h, w + 6, 3);
+      if (rng.chance(0.4)) { const s = g.createLinearGradient(0, y0 + h + 3, 0, y0 + h + 40); s.addColorStop(0, 'rgba(70,38,20,0.5)'); s.addColorStop(1, 'rgba(70,38,20,0)'); g.fillStyle = s; g.fillRect(x0 + rng.range(0, w - 8), y0 + h + 3, rng.range(3, 9), 38); }
+    }
+  }
+  for (let k = 0; k < 26; k++) { const x = rng.range(0, 500), y = rng.range(0, 512), l = rng.range(60, 240); const s = g.createLinearGradient(0, y, 0, y + l); s.addColorStop(0, 'rgba(12,10,8,0.4)'); s.addColorStop(1, 'rgba(12,10,8,0)'); g.fillStyle = s; g.fillRect(x, y, rng.range(4, 14), l); }
+  return tex(c);
+}
+
+/** Feuillage : touches claires et sombres. */
+export function leafTexture(base = '#55743c'): THREE.CanvasTexture {
+  const [c, g] = canvas(128, 128);
+  const rng = new Rng(91);
+  g.fillStyle = shade(base, -26); g.fillRect(0, 0, 128, 128);
+  for (let k = 0; k < 900; k++) { g.fillStyle = shade(base, rng.range(-26, 30)); g.beginPath(); g.ellipse(rng.range(0, 128), rng.range(0, 128), rng.range(1.5, 4), rng.range(1, 2), rng.range(0, 3), 0, Math.PI * 2); g.fill(); }
+  return tex(c);
+}
+
+/** Couvertures (3 m de côté) : tuiles, tôle ondulée, ardoises, cuivre à joints debout. */
+export function roofTexture(kind: 'tile' | 'tin' | 'slate' | 'copper' | 'verdigris'): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 256);
+  const rng = new Rng({ tile: 41, tin: 43, slate: 45, copper: 47, verdigris: 49 }[kind]);
+  if (kind === 'tile') {
+    g.fillStyle = '#4a2a1c'; g.fillRect(0, 0, 256, 256);
+    for (let y = 240; y >= 0; y -= 16) for (let x = (y / 16) % 2 ? -8 : 0; x < 256; x += 16) {
+      g.fillStyle = shade('#a15c3a', rng.range(-24, 16)); g.beginPath(); g.arc(x + 8, y + 12, 7.5, 0, Math.PI); g.lineTo(x + 0.5, y); g.lineTo(x + 15.5, y); g.fill();
+      g.fillStyle = 'rgba(20,8,4,0.35)'; g.fillRect(x, y, 16, 3); g.fillStyle = 'rgba(255,200,160,0.10)'; g.fillRect(x + 5, y + 3, 4, 12);
+    }
+  } else if (kind === 'slate') {
+    g.fillStyle = '#23262a'; g.fillRect(0, 0, 256, 256);
+    for (let y = 0; y < 256; y += 16) for (let x = (y / 16) % 2 ? -10 : 0; x < 256; x += 21.33) {
+      g.fillStyle = shade(rng.chance(0.12) ? '#5d5650' : '#525a63', rng.range(-13, 13)); g.fillRect(x + 0.7, y + 1, 20, 14.4);
+      g.fillStyle = 'rgba(0,0,0,0.25)'; g.fillRect(x, y, 21, 2.5); g.fillStyle = 'rgba(220,230,240,0.10)'; g.fillRect(x + 1, y + 13.5, 19.5, 1.4);
+    }
+  } else if (kind === 'tin') {
+    for (let x = 0; x < 256; x += 8) { const gr = g.createLinearGradient(x, 0, x + 8, 0); gr.addColorStop(0, '#5b5952'); gr.addColorStop(0.5, '#8a877e'); gr.addColorStop(1, '#5b5952'); g.fillStyle = gr; g.fillRect(x, 0, 8, 256); }
+    for (let x = 0; x < 256; x += 64) for (let y = 0; y < 256; y += 128) { const l = rng.range(-0.18, 0.14); g.fillStyle = l > 0 ? `rgba(255,240,220,${l})` : `rgba(40,20,8,${-l})`; g.fillRect(x, y, 64, 128); g.fillStyle = 'rgba(20,14,8,0.5)'; g.fillRect(x, y, 1.5, 128); g.fillRect(x, y + 126, 64, 2); }
+    for (let k = 0; k < 26; k++) { const x = rng.range(0, 240), y = rng.range(0, 256), l = rng.range(20, 90); const gr = g.createLinearGradient(0, y, 0, y + l); gr.addColorStop(0, `rgba(${rng.int(110, 140)},${rng.int(56, 72)},30,0.65)`); gr.addColorStop(1, 'rgba(120,60,30,0)'); g.fillStyle = gr; g.fillRect(x, y, rng.range(5, 18), l); }
+  } else {
+    const base = kind === 'copper' ? '#a4663e' : '#5d917d';
+    g.fillStyle = base; g.fillRect(0, 0, 256, 256);
+    for (let x = 0; x < 256; x += 51.2) {
+      g.fillStyle = shade(base, rng.range(-9, 9)); g.fillRect(x, 0, 51.2, 256);
+      for (let k = 0; k < 9; k++) { const y = rng.range(0, 256), l = rng.range(30, 120), w = rng.range(4, 16); const gr = g.createLinearGradient(0, y, 0, y + l); gr.addColorStop(0, `rgba(${kind === 'copper' ? (rng.chance(0.5) ? '80,130,110' : '60,26,12') : rng.chance(0.5) ? '150,200,180' : '40,54,44'},0.22)`); gr.addColorStop(1, 'rgba(60,60,50,0)'); g.fillStyle = gr; g.fillRect(x + rng.range(2, 48 - w), y, w, l); }
+      // joint debout et agrafes
+      g.fillStyle = 'rgba(0,0,0,0.4)'; g.fillRect(x + 3, 0, 2, 256); g.fillStyle = 'rgba(255,240,220,0.28)'; g.fillRect(x, 0, 3, 256);
+      const y = rng.range(20, 230); g.fillStyle = 'rgba(0,0,0,0.28)'; g.fillRect(x + 4, y, 47, 1.6);
+    }
+  }
   return tex(c);
 }
 
@@ -219,7 +238,7 @@ export function cobbleTexture(): THREE.CanvasTexture {
   for (let y = 0; y < 256; y += 16) {
     const off = (y / 16) % 2 ? 10 : 0;
     for (let x = -off; x < 256; x += 20) {
-      g.fillStyle = shade('#6a6258', rng.range(-0.18, 0.12));
+      g.fillStyle = shade('#6a6258', rng.range(-17, 13));
       g.beginPath();
       const r = 3;
       const w = 18, h = 14;
@@ -279,17 +298,28 @@ export function textCanvas(w: number, h: number): { canvas: HTMLCanvasElement; c
   return { canvas: c, ctx: g, texture: t };
 }
 
-export function plaqueTexture(text: string, bg = '#8a6a2e', fg = '#1d1408'): THREE.CanvasTexture {
-  const [c, g] = canvas(256, 64);
-  g.fillStyle = bg; g.fillRect(0, 0, 256, 64);
-  g.strokeStyle = 'rgba(0,0,0,0.5)'; g.lineWidth = 4; g.strokeRect(3, 3, 250, 58);
-  g.fillStyle = 'rgba(255,230,170,0.25)'; g.fillRect(6, 6, 244, 10);
+/** Pierre ou enduit nu : grain fin et salissures douces, sans motif reconnaissable. */
+export function renderTexture(base: string, seed: number): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 256), rng = new Rng(seed);
+  g.fillStyle = base; g.fillRect(0, 0, 256, 256);
+  for (let k = 0; k < 90; k++) {
+    const x = rng.range(0, 256), y = rng.range(0, 256), r = rng.range(20, 60), a = rng.chance(0.5) ? '255,245,225' : '40,34,26';
+    for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) { const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r); gr.addColorStop(0, `rgba(${a},0.05)`); gr.addColorStop(1, `rgba(${a},0)`); g.fillStyle = gr; g.fillRect(x + ox - r, y + oy - r, r * 2, r * 2); }
+  }
+  for (let k = 0; k < 2600; k++) { g.fillStyle = shade(base, rng.range(-16, 14)); g.fillRect(rng.range(0, 256), rng.range(0, 256), 1.5, 1.5); }
+  return tex(c);
+}
+export function plaqueTexture(text: string, bg = '#8a6a2e', fg = '#1d1408', W = 256): THREE.CanvasTexture {
+  const [c, g] = canvas(W, 64);
+  g.fillStyle = bg; g.fillRect(0, 0, W, 64);
+  g.strokeStyle = 'rgba(0,0,0,0.5)'; g.lineWidth = 4; g.strokeRect(3, 3, W - 6, 58);
+  g.fillStyle = 'rgba(255,230,170,0.25)'; g.fillRect(6, 6, W - 12, 10);
   g.fillStyle = fg; g.font = 'bold 28px Georgia, serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
   let size = 28;
-  while (g.measureText(text).width > 230 && size > 12) { size -= 2; g.font = `bold ${size}px Georgia, serif`; }
-  g.fillText(text, 128, 34);
+  while (g.measureText(text).width > W - 26 && size > 12) { size -= 2; g.font = `bold ${size}px Georgia, serif`; }
+  g.fillText(text, W / 2, 34);
   g.fillStyle = '#2b2010';
-  for (const [x, y] of [[10, 32], [246, 32]]) { g.beginPath(); g.arc(x, y, 3, 0, Math.PI * 2); g.fill(); }
+  for (const [x, y] of [[10, 32], [W - 10, 32]]) { g.beginPath(); g.arc(x, y, 3, 0, Math.PI * 2); g.fill(); }
   return tex(c, false);
 }
 
@@ -458,7 +488,7 @@ export function grainTexture(base: string, seed = 21): THREE.CanvasTexture {
 }
 
 /** Métal patiné : nuances douces, coulures, sans gros points de rouille. */
-export function patinaTexture(base: string, stain: string, seed: number): THREE.CanvasTexture {
+export function patinaTexture(base: string, stain: string, seed: number, k = 0.1): THREE.CanvasTexture {
   const [c, g] = canvas(256, 256);
   const rng = new Rng(seed);
   g.fillStyle = base; g.fillRect(0, 0, 256, 256);
@@ -468,7 +498,7 @@ export function patinaTexture(base: string, stain: string, seed: number): THREE.
     for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) {
       if (x + ox < -r || x + ox > 256 + r || y + oy < -r || y + oy > 256 + r) continue;
       const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
-      gr.addColorStop(0, `rgba(${col},0.10)`); gr.addColorStop(1, `rgba(${col},0)`);
+      gr.addColorStop(0, `rgba(${col},${k})`); gr.addColorStop(1, `rgba(${col},0)`);
       g.fillStyle = gr; g.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
     }
   }

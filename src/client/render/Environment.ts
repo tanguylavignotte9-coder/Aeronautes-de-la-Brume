@@ -109,7 +109,7 @@ export class Environment {
       scene.add(plane);
     }
     // fond opaque sous la brume
-    const floor = new THREE.Mesh(new THREE.PlaneGeometry(20000, 20000), new THREE.MeshBasicMaterial({ color: 0x26302c, fog: true }));
+    const floor = new THREE.Mesh(new THREE.PlaneGeometry(12400, 12400), new THREE.MeshBasicMaterial({ color: 0x26302c, fog: true }));
     floor.rotation.x = -Math.PI / 2; floor.position.y = FOG_TOP - 14;
     this.fogLayers.push(floor);
     scene.add(floor);
