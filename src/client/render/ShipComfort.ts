@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import type { ShipState, FaultKind } from '../../shared/sim/state';
 import { SHIP, FAULT_SPOTS, GREASE_SPOT, type ShipControlKind } from '../../shared/sim/shipLayout';
-import { mats } from './materials';
+import { shipMats } from './materials';
 import { mesh } from './geo';
+import { pipe as tube } from './ShipExterior';
 import { itemMesh } from './ItemModels';
 
 const LY = SHIP.lowerDeckY;
@@ -50,7 +51,7 @@ export class ShipComfort {
   catPos = new THREE.Vector3();
 
   constructor(g: THREE.Group, controls: Map<ShipControlKind, THREE.Object3D>, isPlayer: boolean) {
-    const M = mats();
+    const M = shipMats();
     const at = (kind: ShipControlKind) => controls.get(kind)!;
     // ---------- pannes (tous les navires du joueur) ----------
     // raccord de vapeur au-dessus du réservoir détendu : un joint qui fuit
@@ -58,37 +59,48 @@ export class ShipComfort {
     const pipe = mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.6, 8), M.copper, false); pipe.rotation.z = Math.PI / 2; union.add(pipe);
     const flange = mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.05, 10), M.brass, false); flange.rotation.z = Math.PI / 2; union.add(flange);
     union.position.copy(V(FAULT_SPOTS.leak.pos)); g.add(union);
+    // de la chaudière au réservoir détendu : le raccord ne finit plus dans le vide
+    g.add(tube([[1.56, 1.45, 7.4], [1.72, 1.45, 7.36], [1.78, 1.45, 7.2], [1.78, 1.45, 6.62]], 0.05, M.copper));
     const leakMark = new THREE.Group();
     const crack = mesh(new THREE.TorusGeometry(0.095, 0.012, 4, 12), new THREE.MeshStandardMaterial({ color: 0x1a1410, roughness: 1 }), false); crack.rotation.y = Math.PI / 2;
     leakMark.add(crack); leakMark.position.copy(V(FAULT_SPOTS.leak.pos)); g.add(leakMark);
     this.faultObjs.set('leak', leakMark);
     // palier de la machine : chauffe au rouge ; graisseur toujours là
-    this.bearingMat = new THREE.MeshStandardMaterial({ color: 0x3a3633, metalness: 0.7, roughness: 0.5, emissive: 0xff3010, emissiveIntensity: 0 });
+    this.bearingMat = new THREE.MeshStandardMaterial({ color: 0x3a3633, metalness: 0.7, roughness: 0.5, emissive: 0xc02408, emissiveIntensity: 0 });
     const bearing = new THREE.Group();
     const bh = mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.14, 12), this.bearingMat, false); bh.rotation.z = Math.PI / 2; bearing.add(bh);
+    const seat = mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.04, 14), M.iron, false); seat.rotation.z = Math.PI / 2; seat.position.x = 0.04; bearing.add(seat);
+    const axle = mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.2, 10), M.iron, false); axle.rotation.z = Math.PI / 2; axle.position.x = -0.02; bearing.add(axle);
     const nipple = mesh(new THREE.CylinderGeometry(0.015, 0.02, 0.1, 6), M.brass, false); nipple.position.y = 0.16; bearing.add(nipple);
     const cup = mesh(new THREE.SphereGeometry(0.03, 8, 6), M.brass, false); cup.position.y = 0.22; bearing.add(cup);
     bearing.position.copy(V(GREASE_SPOT)); g.add(bearing);
     this.faultObjs.set('bearing', bearing); this.faultObjs.set('grease', bearing);
     // accroc dans la jupe de l'enveloppe, au-dessus des brûleurs
     const tear = new THREE.Group();
-    const flap = new THREE.Mesh(new THREE.PlaneGeometry(0.55, 0.4), new THREE.MeshStandardMaterial({ color: 0x8a7a5a, side: THREE.DoubleSide, roughness: 1 }));
-    flap.rotation.set(-0.9, 0.3, 0.2); flap.position.set(0.1, 0, 0.1); tear.add(flap);
-    const hole = new THREE.Mesh(new THREE.CircleGeometry(0.28, 9), new THREE.MeshBasicMaterial({ color: 0x0c0a08, side: THREE.DoubleSide }));
-    hole.rotation.x = Math.PI / 2; hole.position.y = 0.12; tear.add(hole);
+    const flapGeo = new THREE.PlaneGeometry(0.5, 0.42);
+    const flap = new THREE.Mesh(flapGeo, new THREE.MeshStandardMaterial({ color: 0x9a8763, side: THREE.DoubleSide, roughness: 1 }));
+    flap.rotation.set(-0.75, 0.15, 0.25); flap.position.set(0.12, -0.2, 0.24); tear.add(flap);
+    const rip = new THREE.Shape(); [[-0.3, 0.08], [-0.12, 0.2], [0.02, 0.13], [0.2, 0.24], [0.31, 0.02], [0.16, -0.16], [0, -0.1], [-0.2, -0.2]].forEach(([x, y], k) => (k ? rip.lineTo(x, y) : rip.moveTo(x, y)));
+    const hole = new THREE.Mesh(new THREE.ShapeGeometry(rip), new THREE.MeshBasicMaterial({ color: 0x0c0a08, side: THREE.DoubleSide }));
+    hole.rotation.x = 0.3; hole.position.z = 0.07; tear.add(hole);
     tear.position.copy(V(FAULT_SPOTS.tear.pos)); g.add(tear);
     this.faultObjs.set('tear', tear);
-    // bordé enfoncé, sur le pavois bâbord
+    // bordé enfoncé, en abord bâbord : trou noir, planche soulevée, éclisses
     const plank = new THREE.Group();
-    const dent = mesh(new THREE.BoxGeometry(0.08, 0.22, 0.9), M.darkWood, false); dent.rotation.x = 0.12; dent.position.x = 0.05; plank.add(dent);
-    for (let i = 0; i < 4; i++) { const sp = mesh(new THREE.BoxGeometry(0.02, 0.02, 0.18), M.deck, false); sp.position.set(0.08, -0.1 + i * 0.07, -0.3 + i * 0.2); sp.rotation.set(0.4 * i, 0.6, 0.3); plank.add(sp); }
+    const gap = mesh(new THREE.BoxGeometry(0.3, 0.012, 0.95), new THREE.MeshStandardMaterial({ color: 0x0d0906, roughness: 1 }), false); gap.position.y = -0.112; plank.add(gap);
+    for (const [z, a, l] of [[-0.3, 0.3, 0.5], [0.32, -0.42, 0.42]]) {
+      const half = mesh(new THREE.BoxGeometry(0.2, 0.035, l), M.wood, false); half.position.set(0, -0.112 + Math.abs(Math.sin(a)) * l / 2, z); half.rotation.set(a, 0, a * 0.2); plank.add(half);
+    }
+    for (let i = 0; i < 6; i++) { const sp = mesh(new THREE.BoxGeometry(0.018, 0.012, 0.16), M.deck, false); sp.position.set(-0.09 + i * 0.035, -0.04 + (i % 3) * 0.025, (i % 2 ? 0.05 : -0.04)); sp.rotation.set(i % 2 ? 0.7 : -0.6, 0.3 * (i - 2.5), 0.2); plank.add(sp); }
     plank.position.copy(V(FAULT_SPOTS.plank.pos)); g.add(plank);
     this.faultObjs.set('plank', plank);
     // boîte à fusibles près du tableau électrique
     this.fuseMat = new THREE.MeshStandardMaterial({ color: 0xf0ece0, roughness: 0.5, emissive: 0x000000 });
     const fuse = new THREE.Group();
-    const box = mesh(new THREE.BoxGeometry(0.08, 0.3, 0.22), M.darkWood, false); fuse.add(box);
-    const plug = mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.07, 10), this.fuseMat, false); plug.rotation.z = Math.PI / 2; plug.position.x = 0.06; fuse.add(plug);
+    const box = mesh(new THREE.BoxGeometry(0.08, 0.3, 0.22), M.wood, false); fuse.add(box);
+    // cartouche verticale entre deux mâchoires, côté pont
+    const plug = mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.13, 10), this.fuseMat, false); plug.position.x = -0.07; fuse.add(plug);
+    for (const y of [-0.075, 0.075]) { const jaw = mesh(new THREE.BoxGeometry(0.07, 0.03, 0.08), M.brass, false); jaw.position.set(-0.06, y, 0); fuse.add(jaw); }
     fuse.position.set(FAULT_SPOTS.fuse.pos.x + 0.05, FAULT_SPOTS.fuse.pos.y, FAULT_SPOTS.fuse.pos.z); g.add(fuse);
     this.faultObjs.set('fuse', fuse);
     for (const k of ['leak', 'tear', 'plank'] as const) this.faultObjs.get(k)!.userData.dynamic = true;
@@ -104,7 +116,10 @@ export class ShipComfort {
     const body = mesh(new THREE.CylinderGeometry(0.3, 0.33, 0.8, 14), M.blackIron); body.position.set(0, LY + 0.42 - sp.y, 0); stove.add(body);
     const top = mesh(new THREE.CylinderGeometry(0.36, 0.36, 0.05, 14), M.iron); top.position.set(0, LY + 0.84 - sp.y, 0); stove.add(top);
     const window_ = new THREE.Mesh(new THREE.CircleGeometry(0.09, 12), this.stoveGlow); window_.position.set(0.31, LY + 0.35 - sp.y, 0); window_.rotation.y = Math.PI / 2; stove.add(window_);
-    const flue = mesh(new THREE.CylinderGeometry(0.07, 0.07, 1.7, 8), M.blackIron); flue.position.set(-0.12, LY + 1.7 - sp.y, -0.05); stove.add(flue);
+    const fy = -0.52 - sp.y;
+    stove.add(tube([[-0.12, LY + 0.85 - sp.y, -0.05], [-0.12, fy - 0.25, -0.05], [-0.16, fy - 0.05, -0.05], [-0.36, fy, -0.05], [-1.25, fy, -0.05]], 0.07, M.blackIron, 40, 10));
+    const cowl = mesh(new THREE.CylinderGeometry(0.11, 0.08, 0.16, 12, 1, true), M.copper, false); cowl.rotation.z = Math.PI / 2; cowl.position.set(-1.28, fy, -0.05); stove.add(cowl);
+    const collar = mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.03, 14).rotateZ(Math.PI / 2), M.brass, false); collar.position.set(-0.43, fy, -0.05); stove.add(collar);
     const kettle = new THREE.Group();
     const kb = mesh(new THREE.SphereGeometry(0.13, 12, 8), M.copper); kb.scale.y = 0.8; kettle.add(kb);
     const spout = mesh(new THREE.CylinderGeometry(0.015, 0.03, 0.16, 6), M.copper); spout.position.set(0.13, 0.04, 0); spout.rotation.z = -0.9; kettle.add(spout);
@@ -114,14 +129,14 @@ export class ShipComfort {
     this.stoveLight.position.set(-1.9, LY + 0.4, 0.9); g.add(this.stoveLight);
     // panier à bûchettes
     const basket = mesh(new THREE.CylinderGeometry(0.16, 0.13, 0.22, 10, 1, true), M.cloth); basket.position.set(-2.4, LY + 0.11, 1.5); g.add(basket);
-    for (let i = 0; i < 5; i++) { const log = mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.34, 6), M.darkWood); log.position.set(-2.4 + (i - 2) * 0.05, LY + 0.25, 1.5); log.rotation.set(0.2 * (i - 2), 0, 1.3); g.add(log); }
+    for (let i = 0; i < 5; i++) { const log = mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.34, 6), M.wood); log.position.set(-2.4 + (i - 2) * 0.05, LY + 0.25, 1.5); log.rotation.set(0.2 * (i - 2), 0, 1.3); g.add(log); }
 
     // ---------- gramophone ----------
     const gram = at('gramophone');
     const gp = gram.position;
-    const table = mesh(new THREE.CylinderGeometry(0.34, 0.3, 0.04, 14), M.darkWood); table.position.set(0, LY + 0.74 - gp.y, 0); gram.add(table);
-    const leg = mesh(new THREE.CylinderGeometry(0.05, 0.08, 0.72, 8), M.darkWood); leg.position.set(0, LY + 0.36 - gp.y, 0); gram.add(leg);
-    const caseB = mesh(new THREE.BoxGeometry(0.34, 0.12, 0.34), M.darkWood); caseB.position.set(0, LY + 0.82 - gp.y, 0); gram.add(caseB);
+    const table = mesh(new THREE.CylinderGeometry(0.34, 0.3, 0.04, 14), M.wood); table.position.set(0, LY + 0.74 - gp.y, 0); gram.add(table);
+    const leg = mesh(new THREE.CylinderGeometry(0.05, 0.08, 0.72, 8), M.wood); leg.position.set(0, LY + 0.36 - gp.y, 0); gram.add(leg);
+    const caseB = mesh(new THREE.BoxGeometry(0.34, 0.12, 0.34), M.wood); caseB.position.set(0, LY + 0.82 - gp.y, 0); gram.add(caseB);
     const platter = mesh(new THREE.CylinderGeometry(0.14, 0.14, 0.012, 20), new THREE.MeshStandardMaterial({ color: 0x141414, roughness: 0.3 }));
     this.disc.add(platter);
     const label = mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.014, 12), new THREE.MeshStandardMaterial({ color: 0xc0505a })); this.disc.add(label);
@@ -140,7 +155,7 @@ export class ShipComfort {
     const spigot = mesh(new THREE.CylinderGeometry(0.018, 0.012, 0.16, 6), M.brass); spigot.position.set(0.06, -0.05, 0); spigot.rotation.z = Math.PI / 2 - 0.3; tap.add(spigot);
     const knob = mesh(new THREE.TorusGeometry(0.035, 0.008, 4, 8), M.brass); knob.position.set(0.0, 0.05, 0); knob.rotation.y = Math.PI / 2; tap.add(knob);
     const basin = mesh(new THREE.CylinderGeometry(0.17, 0.12, 0.1, 14, 1, true), M.iron); basin.position.set(0.13, LY + 0.82 - tp.y, 0); tap.add(basin);
-    const stand = mesh(new THREE.BoxGeometry(0.34, 0.78, 0.34), M.darkWood); stand.position.set(0.13, LY + 0.39 - tp.y, 0); tap.add(stand);
+    const stand = mesh(new THREE.BoxGeometry(0.34, 0.78, 0.34), M.wood); stand.position.set(0.13, LY + 0.39 - tp.y, 0); tap.add(stand);
     const mug = itemMesh('thermos'); mug.scale.setScalar(0.5); mug.position.set(0.2, LY + 0.78 - tp.y, 0.22); tap.add(mug);
 
     // ---------- tapis, plantes, cadres, bibliothèque, lanterne ----------
@@ -154,7 +169,7 @@ export class ShipComfort {
       p.position.set(x, y, z); p.scale.setScalar(s); g.add(p);
     };
     pot(1.1, LY + 0.8, -5.95); pot(-2.55, LY, -0.3, 1.5); pot(2.55, LY, 1.6, 1.3);
-    [[-2.74, LY + 1.5, -2.4, Math.PI / 2, 0], [2.74, LY + 1.55, -0.3, -Math.PI / 2, 1], [-1.2, LY + 1.55, -6.18, 0, 2], [-2.74, LY + 1.45, 1.3, Math.PI / 2, 3]].forEach(([x, y, z, ry, k]) => {
+    [[-2.74, LY + 1.5, -2.4, Math.PI / 2, 0], [1.0, LY + 1.5, 1.78, Math.PI, 1], [-1.2, LY + 1.55, -6.18, 0, 2], [-2.74, LY + 1.45, 1.3, Math.PI / 2, 3]].forEach(([x, y, z, ry, k]) => {
       const fr = new THREE.Group();
       const pic = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.32), new THREE.MeshStandardMaterial({ map: paintingTexture(k), roughness: 0.8 })); pic.position.z = 0.012; fr.add(pic);
       const frame = mesh(new THREE.BoxGeometry(0.5, 0.4, 0.02), M.brass, false); fr.add(frame);
@@ -162,14 +177,16 @@ export class ShipComfort {
     });
     // bibliothèque contre la cloison tribord
     const shelf = new THREE.Group();
-    const back = mesh(new THREE.BoxGeometry(0.3, 1.5, 0.9), M.darkWood); back.position.y = 0.75; shelf.add(back);
+    const part = (w: number, h: number, d: number, x: number, y: number, z: number) => { const o = mesh(new THREE.BoxGeometry(w, h, d), M.wood, h > 1); o.position.set(x, y, z); shelf.add(o); };
+    part(0.03, 1.5, 0.9, 0.1, 0.75, 0); part(0.28, 1.5, 0.035, -0.02, 0.75, -0.45); part(0.28, 1.5, 0.035, -0.02, 0.75, 0.45);
+    for (const y of [0.05, 0.55, 1.02, 1.49]) part(0.28, 0.035, 0.9, -0.02, y, 0);
     const bookCols = [0x6a2a1a, 0x2a4a3a, 0x3a3a6a, 0x8a6a2a, 0x5a1a2a, 0x2a2a2a];
     for (let row = 0; row < 3; row++) {
-      let z = -0.38;
+      let z = -0.42;
       while (z < 0.36) {
-        const w = 0.04 + ((row * 7 + Math.round(z * 100)) % 5) * 0.01, h = 0.26 + ((Math.round(z * 37) + row) % 4) * 0.03;
-        const b = mesh(new THREE.BoxGeometry(0.22, h, w), new THREE.MeshStandardMaterial({ color: bookCols[(Math.round(z * 50) + row) % 6], roughness: 0.85 }), false);
-        b.position.set(-0.04, 0.12 + row * 0.47 + h / 2, z + w / 2); shelf.add(b);
+        const w = 0.04 + ((row * 7 + Math.round(z * 100)) % 5) * 0.01, h = 0.26 + (Math.abs(Math.round(z * 37) + row) % 4) * 0.03;
+        const b = mesh(new THREE.BoxGeometry(0.22, h, w), new THREE.MeshStandardMaterial({ color: bookCols[Math.abs(Math.round(z * 50) + row) % 6], roughness: 0.85 }), false);
+        b.position.set(-0.03, [0.068, 0.568, 1.038][row] + h / 2, z + w / 2); shelf.add(b);
         z += w + 0.004;
       }
     }
@@ -208,7 +225,7 @@ export class ShipComfort {
   update(s: ShipState, dt: number, camLocal: THREE.Vector3 | null, t: number) {
     const faults = s.faults ?? [];
     for (const k of ['leak', 'tear', 'plank'] as const) this.faultObjs.get(k)!.visible = faults.includes(k);
-    this.bearingMat.emissiveIntensity = faults.includes('bearing') ? 0.6 + Math.sin(t * 6) * 0.2 : 0;
+    this.bearingMat.emissiveIntensity = faults.includes('bearing') ? 0.42 + Math.sin(t * 6) * 0.14 : 0;
     this.fuseMat.color.setHex(faults.includes('fuse') ? 0x2a2622 : 0xf0ece0);
     const cf = s.comfort ?? { music: null, stove: false, coffee: 0 };
     const flick = 0.85 + Math.random() * 0.3;

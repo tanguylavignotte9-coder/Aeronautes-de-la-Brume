@@ -12,6 +12,7 @@ import { Environment } from './render/Environment';
 import { CityView } from './render/CityView';
 import { FacilityBoard } from './render/FacilityBoard';
 import { ShipView } from './render/ShipView';
+import { setShipReflections } from './render/materials';
 import { crateMesh } from './render/ActorsView';
 import { CrowdView, Pigeons } from './render/CrowdView';
 import { Particles } from './render/Particles';
@@ -351,6 +352,11 @@ export class Game {
     this.wx.wind.set(wnd.x, wnd.y, wnd.z);
     this.wx.gust = Math.max(0, Math.hypot(wnd.x, wnd.z) - 6) / 14 * (0.5 + turbulenceAt(st, camPos));
     this.env.update(st.hours, camPos, wnd, this.time, { cloud: this.wx.cloud, rain: this.wx.rain, flash: this.weather.flash });
+    // reflets des métaux du bord : jour, nuit, et presque rien dans les quartiers
+    {
+      const below = ship ? camPos.y - ship.pos.y < -0.4 && camPos.y - ship.pos.y > -2.6 : false;
+      setShipReflections((0.05 + 0.6 * (1 - this.env.night) * (1 - 0.35 * this.wx.cloud)) * (below ? 0.3 : 1));
+    }
     this.weather.update(dt, st, camPos, this.wx.rain, shelter, wnd, 1 - night, shelter >= 1 ? 3.2 : 0);
     this.city.update(st.hours, night, camPos, this.time);
     this.updateLampLights(night);
@@ -408,6 +414,7 @@ export class Game {
     // ----- textes diégétiques -----
     this.ledgerTimer -= dt;
     if (this.ledgerTimer <= 0) { this.ledgerTimer = 0.5; this.updateLedger(); this.updateChart(); }
+    else if (!this.chartBase) this.updateChart(); // jamais de carte noire au premier regard
     this.boardTimer -= dt;
     if (this.boardTimer <= 0) { this.boardTimer = 2; this.updateBoards(); }
 
@@ -621,7 +628,7 @@ export class Game {
 
   private chartBase: HTMLCanvasElement | null = null;
 
-  /** Carte de navigation du poste : villes, phares, ruines, cap et position du navire. */
+  /** Carte de navigation du poste : villes, phares, ruines et destinations (jamais la position du navire). */
   private updateChart() {
     const st = this.conn.state;
     const me = st.players[this.conn.playerId];

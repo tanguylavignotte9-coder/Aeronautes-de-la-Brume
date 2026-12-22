@@ -39,6 +39,13 @@ export function fullOutline(): [number, number][] {
   return [...right, ...left];
 }
 
+/** Hublots des quartiers (side : -1 bâbord, +1 tribord). Percés dans la coque et la cloison. */
+export const PORTHOLE_R = 0.2;
+export const PORTHOLES: { side: 1 | -1; y: number; z: number }[] = [
+  { side: -1, y: -1.05, z: -5.2 }, { side: -1, y: -1.05, z: -3.5 }, { side: -1, y: -1.05, z: -0.5 },
+  { side: 1, y: -1.05, z: -5.5 }, { side: 1, y: -1.0, z: 0.35 },
+];
+
 /** Écoutille et escalier vers les quartiers. */
 /** zOpen : bord avant de l'ouverture, en avant du pied de l'escalier pour laisser passer la tête. */
 export const HATCH = { x0: 1.95, x1: 2.8, zTop: -1.8, zBottom: -4.7, zOpen: -5.2, steps: 10 };
@@ -175,7 +182,7 @@ export const SHIP_CONTROLS: ShipControlDef[] = [
   { kind: 'reverser', pos: onConsole(RIGHT.x, RIGHT.z, RIGHT.yaw, -0.3), facing: RIGHT.yaw, radius: 0.13, label: 'MARCHE', hint: 'Avant · Neutre · Arrière', interaction: 'drag', axis: 'y', model: 'lever', plaque: CONSOLE_PLAQUE },
   { kind: 'mooring', pos: onConsole(RIGHT.x, RIGHT.z, RIGHT.yaw, 0.0), facing: RIGHT.yaw, radius: 0.13, label: 'AMARRES', hint: 'Enclencher : amarre seul à 5 m d\'un quai', interaction: 'click', model: 'lever', plaque: CONSOLE_PLAQUE },
   { kind: 'lights', pos: onConsole(RIGHT.x, RIGHT.z, RIGHT.yaw, 0.3), facing: RIGHT.yaw, radius: 0.12, label: 'ÉCLAIRAGE', hint: 'Lumières de bord', interaction: 'click', model: 'switch', plaque: CONSOLE_PLAQUE },
-  { kind: 'whistle', pos: { x: 0.55, y: 2.05, z: -6.9 }, facing: 0, radius: 0.13, label: 'SIFFLET', hint: 'Tirer', interaction: 'click', model: 'cord', plaque: { down: -0.33, out: -0.02 } },
+  { kind: 'whistle', pos: { x: 0.55, y: 2.05, z: -6.9 }, facing: 0, radius: 0.13, label: 'SIFFLET', hint: 'Tirer', interaction: 'click', model: 'cord', plaque: { down: -0.33, out: 0.03 } },
   // chaufferie (faces tournées vers l'avant du navire)
   { kind: 'furnace', pos: { x: 0, y: 0.75, z: 4.6 }, facing: Math.PI, radius: 0.32, label: 'FOYER', hint: 'Charbon · porte · allumer', interaction: 'click', model: 'none', plaque: { down: -0.48, out: 0.02 } },
   { kind: 'governorSet', pos: { x: -0.95, y: 0.86, z: 4.3 }, facing: Math.PI, radius: 0.11, label: 'TARAGE', hint: 'Pression tenue : 6 à 15 bar', interaction: 'drag', axis: 'x', continuous: { key: 'governorSet', min: 6, max: 15 }, model: 'wheel', plaque: { down: 0.3, out: 0.06, w: 0.26 } },
@@ -258,13 +265,13 @@ for (let z = -14; z <= 14; z += 4) {
 import type { FaultKind } from './state';
 export const FAULT_SPOTS: Record<FaultKind, { pos: Vec3; r: number; label: string; tool: string | null; part: string; dur: number }> = {
   leak: { pos: { x: 1.3, y: 1.45, z: 7.4 }, r: 0.3, label: 'Fuite de vapeur', tool: 'cle', part: 'joint', dur: 3 },
-  bearing: { pos: { x: -1.58, y: 1.0, z: 9.4 }, r: 0.3, label: 'Palier qui chauffe', tool: null, part: 'burette', dur: 2.5 },
-  tear: { pos: { x: 0, y: 4.25, z: -1.0 }, r: 0.7, label: 'Accroc à l\'enveloppe', tool: 'aiguille', part: 'rustine', dur: 3.5 },
-  plank: { pos: { x: -3.2, y: 0.55, z: -1.5 }, r: 0.4, label: 'Bordé enfoncé', tool: 'marteau', part: 'tole', dur: 3.5 },
+  bearing: { pos: { x: -1.58, y: 1.15, z: 9.4 }, r: 0.3, label: 'Palier qui chauffe', tool: null, part: 'burette', dur: 2.5 },
+  tear: { pos: { x: 0, y: 4.45, z: 0.2 }, r: 0.6, label: 'Accroc à l\'enveloppe', tool: 'aiguille', part: 'rustine', dur: 3.5 },
+  plank: { pos: { x: -3.02, y: 0.12, z: -1.5 }, r: 0.4, label: 'Bordé enfoncé', tool: 'marteau', part: 'tole', dur: 3.5 },
   fuse: { pos: { x: 2.95, y: 1.3, z: 2.45 }, r: 0.22, label: 'Fusible grillé', tool: null, part: 'fusible', dur: 1.5 },
 };
 /** Graissage de la machine (toujours possible, burette en main) : rattrape un peu d'usure. */
-export const GREASE_SPOT: Vec3 = { x: -1.58, y: 1.0, z: 9.4 };
+export const GREASE_SPOT: Vec3 = { x: -1.58, y: 1.15, z: 9.4 };
 
 /** Tableau « ÉTAT DU NAVIRE » sur le pavois bâbord de la chaufferie (4 cadrans, voir SHIP_GAUGES.st*). */
 export const STATE_BOARD = { x: -3.14, y: 1.45, z: 5.9 };

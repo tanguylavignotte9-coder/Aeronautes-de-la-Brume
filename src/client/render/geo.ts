@@ -32,3 +32,52 @@ export function mesh(g: THREE.BufferGeometry, m: THREE.Material, shadows = true)
   me.castShadow = shadows; me.receiveShadow = true;
   return me;
 }
+
+/** Fusionne toutes les pièces fixes par matériau : quelques draw calls au lieu de centaines. */
+export function bakeStatic(root: THREE.Group): THREE.Object3D[] {
+  root.updateMatrixWorld(true);
+  const details: THREE.Object3D[] = [];
+  const byMat = new Map<string, { mat: THREE.Material; small: boolean; geos: THREE.BufferGeometry[]; shadow: boolean }>();
+  const victims: THREE.Mesh[] = [];
+  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || Array.isArray(m.material)) return;
+    for (let a: THREE.Object3D | null = o; a && a !== root; a = a.parent) if (a.userData.dynamic) return;
+    if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+    const local = new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld);
+    const scale = new THREE.Vector3().setFromMatrixScale(local);
+    const small = m.geometry.boundingSphere!.radius * Math.max(scale.x, scale.y, scale.z) < 0.7;
+    const key = m.material.uuid + (small ? ':s' : '');
+    const entry = byMat.get(key) ?? { mat: m.material, small, geos: [], shadow: false };
+    entry.geos.push(m.geometry.clone().applyMatrix4(local));
+    entry.shadow ||= m.castShadow && !small;
+    byMat.set(key, entry);
+    victims.push(m);
+  });
+  for (const e of byMat.values()) {
+    let merged: THREE.BufferGeometry | null = null;
+    try { merged = merge(e.geos); } catch { merged = null; }
+    if (!merged) continue;
+    const out = new THREE.Mesh(merged, e.mat);
+    out.castShadow = e.shadow; out.receiveShadow = true;
+    root.add(out);
+    if (e.small) details.push(out);
+  }
+  for (const v of victims) v.removeFromParent();
+  return details;
+}
+
+/** Oriente le fil du bois dans la longueur des pièces parallélépipédiques. */
+export function regrain(root: THREE.Object3D, wood: THREE.Material) {
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || m.material !== wood || m.geometry.type !== 'BoxGeometry' || m.geometry.userData.grained) return;
+    m.geometry.userData.grained = true;
+    const p = m.geometry.attributes.position, uv = m.geometry.attributes.uv;
+    m.geometry.computeBoundingBox();
+    const s = m.geometry.boundingBox!.getSize(new THREE.Vector3()).toArray();
+    const L = s.indexOf(Math.max(...s)), a = (L + 1) % 3, b = (L + 2) % 3;
+    for (let i = 0; i < p.count; i++) uv.setXY(i, (p.getComponent(i, a) + p.getComponent(i, b)) * 1.8, p.getComponent(i, L) * 0.8);
+  });
+}

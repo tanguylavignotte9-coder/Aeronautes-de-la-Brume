@@ -418,3 +418,107 @@ function grime(g: CanvasRenderingContext2D, rng: Rng, w: number, h: number, k: n
     g.fillStyle = grd; g.fillRect(x, y, rng.range(3, 14), 80);
   }
 }
+
+/* ---------------- dirigeable ---------------- */
+
+/** Bordé en longues lames : joints fins, teinte régulière (un bateau, pas un mur de briques). */
+export function boardsTexture(base: string, seed: number, rows = 12, variation = 9): THREE.CanvasTexture {
+  const [c, g] = canvas(1024, 512);
+  const rng = new Rng(seed);
+  g.fillStyle = base; g.fillRect(0, 0, 1024, 512);
+  const h = 512 / rows;
+  for (let r = 0; r < rows; r++) {
+    const y = Math.round(r * h), cut = rng.range(100, 924);
+    for (const [x0, x1] of [[0, cut], [cut, 1024]]) {
+      g.fillStyle = shade(base, rng.range(-variation, variation)); g.fillRect(x0, y, x1 - x0, h);
+      for (let k = 0; k < 9; k++) {
+        g.strokeStyle = `rgba(${rng.chance(0.3) ? '255,220,170' : '25,12,5'},${rng.range(0.04, 0.13)})`; g.lineWidth = rng.range(0.6, 1.8);
+        const yy = y + rng.range(3, h - 3);
+        g.beginPath(); g.moveTo(x0, yy); g.bezierCurveTo(x0 + (x1 - x0) * 0.3, yy + rng.range(-3, 3), x0 + (x1 - x0) * 0.7, yy + rng.range(-3, 3), x1, yy); g.stroke();
+      }
+      g.fillStyle = 'rgba(20,14,10,0.55)';
+      for (const nx of [x0 + 8, x1 - 11]) { g.fillRect(nx, y + h * 0.25, 3, 3); g.fillRect(nx, y + h * 0.7, 3, 3); }
+    }
+    g.fillStyle = 'rgba(18,9,4,0.75)'; g.fillRect(0, y, 1024, 2.5); g.fillRect(cut, y, 2, h);
+    g.fillStyle = 'rgba(255,225,180,0.10)'; g.fillRect(0, y + 2.5, 1024, 1.5);
+  }
+  return tex(c);
+}
+
+/** Fil du bois seul, sans joint : petites pièces tournées ou rabotées. */
+export function grainTexture(base: string, seed = 21): THREE.CanvasTexture {
+  const [c, g] = canvas(128, 128);
+  const rng = new Rng(seed);
+  g.fillStyle = base; g.fillRect(0, 0, 128, 128);
+  for (let i = 0; i < 70; i++) {
+    g.fillStyle = `rgba(${rng.chance(0.4) ? '255,215,160' : '20,10,4'},${rng.range(0.03, 0.11)})`;
+    g.fillRect(rng.range(0, 128), 0, rng.range(1, 4), 128);
+  }
+  return tex(c);
+}
+
+/** Métal patiné : nuances douces, coulures, sans gros points de rouille. */
+export function patinaTexture(base: string, stain: string, seed: number): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 256);
+  const rng = new Rng(seed);
+  g.fillStyle = base; g.fillRect(0, 0, 256, 256);
+  for (let i = 0; i < 90; i++) {
+    const r = rng.range(14, 60), x = rng.range(0, 256), y = rng.range(0, 256);
+    const col = rng.chance(0.4) ? stain : rng.chance(0.5) ? '255,240,215' : '0,0,0';
+    for (const ox of [-256, 0, 256]) for (const oy of [-256, 0, 256]) {
+      if (x + ox < -r || x + ox > 256 + r || y + oy < -r || y + oy > 256 + r) continue;
+      const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
+      gr.addColorStop(0, `rgba(${col},0.10)`); gr.addColorStop(1, `rgba(${col},0)`);
+      g.fillStyle = gr; g.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
+    }
+  }
+  for (let i = 0; i < 260; i++) { g.fillStyle = `rgba(0,0,0,${rng.range(0.03, 0.1)})`; g.fillRect(rng.range(0, 256), rng.range(0, 256), rng.range(4, 26), 1); }
+  return tex(c);
+}
+
+/** Toile du ballon : quatre fuseaux cousus, laizes horizontales, quelques pièces rapportées. */
+export function goreTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(512, 512);
+  const rng = new Rng(27);
+  const base = '#b3a182';
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { g.fillStyle = shade(base, rng.range(-7, 7)); g.fillRect(i * 128, j * 128, 128, 128); }
+  for (let i = 0; i < 900; i++) { g.fillStyle = `rgba(${rng.chance(0.5) ? '255,245,220' : '60,40,20'},0.05)`; g.fillRect(rng.range(0, 512), rng.range(0, 512), rng.range(10, 60), 1); }
+  for (let i = 0; i < 5; i++) {
+    const x = rng.range(20, 440), y = rng.range(20, 440), w = rng.range(26, 52), h = rng.range(22, 44);
+    g.fillStyle = shade('#a48f6c', rng.range(-8, 8)); g.fillRect(x, y, w, h);
+    g.setLineDash([4, 4]); g.strokeStyle = 'rgba(60,40,22,0.6)'; g.lineWidth = 1.2; g.strokeRect(x + 3, y + 3, w - 6, h - 6); g.setLineDash([]);
+  }
+  for (let j = 0; j < 4; j++) { g.fillStyle = 'rgba(70,48,28,0.35)'; g.fillRect(0, j * 128, 512, 2); }
+  for (let i = 0; i < 4; i++) {
+    const gr = g.createLinearGradient(i * 128 - 14, 0, i * 128 + 14, 0);
+    gr.addColorStop(0, 'rgba(60,40,22,0)'); gr.addColorStop(0.5, 'rgba(60,40,22,0.45)'); gr.addColorStop(1, 'rgba(60,40,22,0)');
+    g.fillStyle = gr; g.fillRect(i * 128 - 14, 0, 28, 512); if (i === 0) { g.save(); g.translate(512, 0); g.fillRect(-14, 0, 14, 512); g.restore(); }
+  }
+  return tex(c);
+}
+
+/** Nom peint au pochoir, sans cadre, fond transparent. */
+export function paintedNameTexture(text: string, color = '#4a1c12'): THREE.CanvasTexture {
+  const [c, g] = canvas(1024, 256);
+  g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillStyle = color;
+  let size = 150; g.font = `bold ${size}px Georgia, serif`;
+  while (g.measureText(text).width > 900 && size > 40) { size -= 6; g.font = `bold ${size}px Georgia, serif`; }
+  g.fillText(text, 512, 118);
+  const w = Math.min(900, g.measureText(text).width);
+  g.fillRect(512 - w / 2, 212, w * 0.44, 7); g.fillRect(512 + w * 0.06, 212, w * 0.44, 7);
+  g.save(); g.translate(512, 215); g.rotate(Math.PI / 4); g.fillRect(-10, -10, 20, 20); g.restore();
+  return tex(c, false);
+}
+
+/** Ciel sommaire (équirectangulaire) : ce que reflètent les métaux du bord. */
+export function reflectionTexture(): THREE.CanvasTexture {
+  const [c, g] = canvas(256, 128);
+  const gr = g.createLinearGradient(0, 0, 0, 128);
+  gr.addColorStop(0, '#7f97ad'); gr.addColorStop(0.38, '#c3ccd0'); gr.addColorStop(0.5, '#e6dfcd'); gr.addColorStop(0.56, '#6a6a5c'); gr.addColorStop(1, '#3a3228');
+  g.fillStyle = gr; g.fillRect(0, 0, 256, 128);
+  for (const [x, y, r, a] of [[60, 34, 26, 0.9], [190, 44, 34, 0.45], [128, 20, 40, 0.3]]) {
+    const s = g.createRadialGradient(x, y, 0, x, y, r); s.addColorStop(0, `rgba(255,248,228,${a})`); s.addColorStop(1, 'rgba(255,248,228,0)');
+    g.fillStyle = s; g.fillRect(0, 0, 256, 128);
+  }
+  const t = tex(c, false); t.mapping = THREE.EquirectangularReflectionMapping; return t;
+}

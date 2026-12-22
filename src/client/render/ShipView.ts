@@ -7,10 +7,10 @@ import {
 import { ambientTemp } from '../../shared/sim/airship';
 import { windAt } from '../../shared/sim/weather';
 import { wrapAngle as wrapA } from '../../shared/math';
-import { mats } from './materials';
-import { worldBox, mesh } from './geo';
-import { dialTexture, barometerTexture, compassTexture, clockTexture, plaqueTexture, plaque2Texture, noticeTexture, textCanvas } from './textures';
-import { merge } from './geo';
+import { shipMats } from './materials';
+import { worldBox, merge, mesh, bakeStatic, regrain } from './geo';
+import { Rigging, buildBurner, buildDeckGear, buildEnvelopeGear, buildHull, buildPod, buildSuperstructure, envelopeGeometry, envelopeMaterial, lantern, pipe, rod } from './ShipExterior';
+import { dialTexture, barometerTexture, compassTexture, clockTexture, plaque2Texture, noticeTexture, textCanvas } from './textures';
 import { ShipComfort } from './ShipComfort';
 
 const V = (p: { x: number; y: number; z: number }) => new THREE.Vector3(p.x, p.y, p.z);
@@ -37,8 +37,10 @@ export class ShipView {
   private props: THREE.Object3D[] = [];
   /** Nacelles orientables (bâbord, tribord). */
   private pods: THREE.Group[] = [];
+  private flywheel = new THREE.Group();
+  private rigging!: Rigging;
   private governor?: { head: THREE.Group; arms: THREE.Group[]; collar: THREE.Object3D };
-  private rudder = new THREE.Group();
+  private rudder: THREE.Group;
   private coalPile: THREE.Mesh;
   private waterLevel: THREE.Mesh;
   private fireLight = new THREE.PointLight(0xff7a30, 0, 9, 1.6);
@@ -67,51 +69,44 @@ export class ShipView {
   private burnerLight = new THREE.PointLight(0xffa040, 0, 22, 1.5);
   // électricité
   private bulbMat: THREE.MeshStandardMaterial;
+  /** Vitres des hublots : elles rougeoient la nuit quand on éclaire à bord. */
+  private portholeMat: THREE.MeshStandardMaterial;
   private navRed: THREE.MeshStandardMaterial;
   private navGreen: THREE.MeshStandardMaterial;
-  private cabinLight = new THREE.PointLight(0xffd090, 0, 8, 1.4);
+  private cabinLight = new THREE.PointLight(0xffd090, 0, 11, 1.2);
   private flicker = 1;
   ledger: { ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture; last: string } | null = null;
   comfort!: ShipComfort;
   /** Carte de navigation punaisée dans le poste. */
   chart: { ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture; w: number; h: number } | null = null;
   /** Points d'émission (repère local) pour les particules et le son. */
-  readonly chimneyTop = new THREE.Vector3(0, 3.45, 11.6);
+  readonly chimneyTop = new THREE.Vector3(0, 3.45, 11.65);
   readonly safetyValve = new THREE.Vector3(0.6, 2.75, 7.2);
   readonly whistlePos = new THREE.Vector3(-0.5, 2.9, 6.0);
   readonly burnerPos = V(SHIP.burner);
   readonly ventTop = new THREE.Vector3(0, SHIP.envelope.y + SHIP.envelope.radius * 0.95, 0);
-  readonly ballastOutlet = new THREE.Vector3(2.4, -2.9, 0.5);
+  readonly ballastOutlet = new THREE.Vector3(2.42, -3.4, 0.5);
 
   constructor(readonly id: string, name: string, private isPlayer: boolean) {
-    const M = mats();
+    const M = shipMats();
     const g = this.group;
     this.bulbMat = new THREE.MeshStandardMaterial({ color: 0x6b5f4a, emissive: 0xffc070, emissiveIntensity: 0 });
+    this.portholeMat = new THREE.MeshStandardMaterial({ color: 0x9fb8b0, transparent: true, opacity: 0.22, roughness: 0.1, metalness: 0.2, depthWrite: false, emissive: 0xffb860, emissiveIntensity: 0, side: THREE.DoubleSide });
     this.navRed = new THREE.MeshStandardMaterial({ color: 0x401010, emissive: 0xff2010, emissiveIntensity: 0 });
     this.navGreen = new THREE.MeshStandardMaterial({ color: 0x103018, emissive: 0x20ff50, emissiveIntensity: 0 });
 
     /* ---------------- coque, pont, bastingages ---------------- */
-    g.add(mesh(hullGeometry(), M.darkWood));
+    buildHull(g, name, this.portholeMat);
+    buildSuperstructure(g, this.bulbMat);
+    if (isPlayer) buildDeckGear(g);
     const deck = mesh(deckGeometry(), M.deck);
     g.add(deck);
-    // liston sur le pourtour
-    const outline = fullOutline();
-    for (let i = 0; i < outline.length; i++) {
-      const [x1, z1] = outline[i], [x2, z2] = outline[(i + 1) % outline.length];
-      const len = Math.hypot(x2 - x1, z2 - z1);
-      const b = mesh(new THREE.BoxGeometry(0.12, 0.14, len + 0.06), M.copper, false);
-      b.position.set((x1 + x2) / 2, -0.05, (z1 + z2) / 2); b.rotation.y = Math.atan2(x2 - x1, z2 - z1);
-      g.add(b);
-    }
     for (const r of find((b) => near(b.h.x, 0.05) && near(b.h.y, SHIP.railHeight / 2))) g.add(railing(r));
-    // beaupré et fanal de poupe
-    const bowsprit = mesh(new THREE.CylinderGeometry(0.06, 0.1, 2.2, 8), M.darkWood); bowsprit.rotation.x = Math.PI / 2 - 0.25; bowsprit.position.set(0, 0.45, -11.4); g.add(bowsprit);
-    const figure = mesh(new THREE.SphereGeometry(0.16, 10, 8), M.brass); figure.position.set(0, 0.72, -12.45); g.add(figure);
-    // feux de position (bâbord rouge, tribord vert)
+    // feux de position (bâbord rouge, tribord vert) et fanal de poupe, en lanternes
     for (const [sx, mat] of [[-1, this.navRed], [1, this.navGreen]] as const) {
-      const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), mat); lamp.position.set(sx * 3.1, SHIP.railHeight + 0.12, -6.4); g.add(lamp);
+      const lamp = lantern(mat); lamp.position.set(sx * 3.12, SHIP.railHeight + 0.03, -6.5); g.add(lamp);
     }
-    const sternLamp = new THREE.Mesh(new THREE.SphereGeometry(0.1, 8, 6), this.bulbMat); sternLamp.position.set(0, SHIP.railHeight + 0.15, 10.5); g.add(sternLamp);
+    const sternLamp = lantern(this.bulbMat, 1.3); sternLamp.position.set(0, SHIP.railHeight + 0.03, 10.5); g.add(sternLamp);
 
     /* ---------------- poste de pilotage ---------------- */
     for (const c of find((b) => near(b.c.y, 0.5) && near(b.h.y, 0.5) && near(b.h.z, 0.25))) {
@@ -130,10 +125,22 @@ export class ShipView {
     g.add(boxMesh({ c: { x: 0, y: 0.305, z: -5.76 }, h: { x: 0.92, y: 0.012, z: 0.03 } }, M.brass));
     for (const sx of [-1, 1]) g.add(boxMesh({ c: { x: sx * 0.89, y: 0.305, z: -6.65 }, h: { x: 0.03, y: 0.012, z: 0.92 } }, M.brass));
     const roof = find((b) => near(b.c.y, SHIP.roofY + 0.05))[0];
-    g.add(boxMesh(roof, M.copper));
+    g.add(boxMesh(roof, M.deck));
     // montants et vitrage avant
     const posts: [number, number][] = [[-1.8, -8.9], [1.8, -8.9], [-2.9, -5.6], [2.9, -5.6], [-2.75, -7.3], [2.75, -7.3]];
-    for (const [x, z] of posts) { const p = mesh(new THREE.BoxGeometry(0.1, SHIP.roofY, 0.1), M.darkWood); p.position.set(x, SHIP.roofY / 2, z); g.add(p); }
+    for (const [x, z] of posts) { const p = mesh(new THREE.BoxGeometry(0.1, SHIP.roofY, 0.1), M.wood); p.position.set(x, SHIP.roofY / 2, z); g.add(p); }
+    // cadre du pare-brise : appui, traverse haute et meneaux
+    for (const y of [SHIP.railHeight + 0.06, SHIP.roofY - 0.05]) {
+      g.add(rod(new THREE.Vector3(-1.8, y, -8.9), new THREE.Vector3(1.8, y, -8.9), 0.028, M.brass, 6));
+      for (const sx of [-1, 1]) g.add(rod(new THREE.Vector3(sx * 1.8, y, -8.9), new THREE.Vector3(sx * 2.75, y, -7.3), 0.028, M.brass, 6));
+    }
+    for (const x of [-0.88, 0.88]) g.add(rod(new THREE.Vector3(x, SHIP.railHeight + 0.06, -8.9), new THREE.Vector3(x, SHIP.roofY, -8.9), 0.02, M.brass, 6));
+    // goussets entre les pupitres : plus de jour dans l'angle
+    for (const sx of [-1, 1]) {
+      const tri = new THREE.Shape([new THREE.Vector2(sx * 1.12, 8.4), new THREE.Vector2(sx * 1.46, 8.2), new THREE.Vector2(sx * 1.12, 7.84)]);
+      const gus = mesh(new THREE.ExtrudeGeometry(tri, { depth: 0.985, bevelEnabled: false }).rotateX(-Math.PI / 2), M.wood); g.add(gus);
+      const cap = mesh(new THREE.ExtrudeGeometry(tri, { depth: 0.025, bevelEnabled: false }).rotateX(-Math.PI / 2), M.brass, false); cap.position.y = 0.988; g.add(cap);
+    }
     const glassF = new THREE.Mesh(new THREE.PlaneGeometry(3.6, SHIP.roofY - SHIP.railHeight - 0.1), M.glass); glassF.position.set(0, (SHIP.roofY + SHIP.railHeight) / 2 + 0.05, -8.9); g.add(glassF);
     for (const sx of [-1, 1]) {
       const a = new THREE.Vector3(sx * 1.8, 0, -8.9), b = new THREE.Vector3(sx * 2.75, 0, -7.3);
@@ -157,7 +164,7 @@ export class ShipView {
         'B ............ vidange du lest (tenir)',
         'H sifflet · M amarres · L éclairage',
         'E ............ quitter le poste',
-      ], 512, 400), metalness: 0.5, roughness: 0.45,
+      ], 512, 400), metalness: 0.12, roughness: 0.6,
     }));
     keys.position.set(-1.35, 2.15, -8.82); keys.rotation.y = 0.12; keys.rotation.x = -0.08;
     if (isPlayer) g.add(keys);
@@ -165,7 +172,7 @@ export class ShipView {
       const tc = textCanvas(512, 448);
       const chart = new THREE.Mesh(new THREE.PlaneGeometry(0.8, 0.7), new THREE.MeshStandardMaterial({ map: tc.texture, roughness: 0.95 }));
       chart.position.set(1.33, 2.1, -8.82); chart.rotation.y = -0.12; chart.rotation.x = -0.08;
-      const board = mesh(new THREE.BoxGeometry(0.86, 0.76, 0.02), M.darkWood, false);
+      const board = mesh(new THREE.BoxGeometry(0.86, 0.76, 0.02), M.wood, false);
       board.position.set(0, 0, -0.015);
       chart.add(board);
       for (const [px, py] of [[-0.37, 0.32], [0.37, 0.32], [-0.37, -0.32], [0.37, -0.32]]) {
@@ -176,14 +183,25 @@ export class ShipView {
     }
 
     /* ---------------- écoutille, escalier, quartiers ---------------- */
-    for (const st of find((b) => b.c.x > HATCH.x0 && b.c.z < HATCH.zTop && b.c.z > HATCH.zBottom && b.c.y < -0.2 && b.h.y < 1.4 && !near(b.h.x, 0.05))) {
+    for (const st of find((b) => b.c.x > HATCH.x0 && b.c.z < HATCH.zTop && b.c.z > HATCH.zBottom && b.c.y < -0.2 && b.h.y < 1.4 && b.h.x > 0.2)) {
       g.add(boxMesh(st, M.deck));
+      // nez de marche
+      const nose = mesh(new THREE.BoxGeometry(st.h.x * 2, 0.025, 0.035), M.brass, false); nose.position.set(st.c.x, st.c.y + st.h.y + 0.004, st.c.z - st.h.z + 0.012); g.add(nose);
+    }
+    // hiloires de l'écoutille et main courante de l'escalier
+    for (const [x, z, w, d] of [[HATCH.x0 - 0.03, (HATCH.zOpen + HATCH.zTop) / 2, 0.06, HATCH.zTop - HATCH.zOpen], [HATCH.x1 + 0.03, (HATCH.zOpen + HATCH.zTop) / 2, 0.06, HATCH.zTop - HATCH.zOpen], [(HATCH.x0 + HATCH.x1) / 2, HATCH.zOpen - 0.03, HATCH.x1 - HATCH.x0 + 0.12, 0.06]] as const) {
+      const c = mesh(new THREE.BoxGeometry(w, 0.38, d), M.wood, false); c.position.set(x, -0.13, z); g.add(c);
+    }
+{
+      const x = HATCH.x1 - 0.05, a = new THREE.Vector3(x, 0.55, HATCH.zTop - 0.05), b = new THREE.Vector3(x, LY + 0.75, HATCH.zBottom + 0.1);
+      g.add(rod(a, b, 0.02, M.brass, 7), rod(new THREE.Vector3(x, -0.3, a.z), a, 0.02, M.brass, 7), rod(new THREE.Vector3(x, LY, b.z), b, 0.02, M.brass, 7));
+      const pom = mesh(new THREE.SphereGeometry(0.035, 8, 6), M.brass, false); pom.position.copy(a); g.add(pom);
     }
     const floor = find((b) => near(b.c.y, LY - 0.15))[0];
     g.add(boxMesh(floor, M.deck));
-    for (const w of find((b) => near(b.c.y, LY + 1.2) && near(b.h.y, 1.2))) g.add(boxMesh(w, M.darkWood));
+    for (const w of find((b) => near(b.c.y, LY + 1.2) && near(b.h.y, 1.2))) g.add(boxMesh(w, M.cabin));
     // poutres sous le pont
-    for (let z = -5.5; z <= 1; z += 1.6) { const beam = mesh(new THREE.BoxGeometry(5.5, 0.14, 0.14), M.darkWood); beam.position.set(0, -0.37, z); g.add(beam); }
+    for (let z = -5.5; z <= 1; z += 1.6) { const beam = mesh(new THREE.BoxGeometry(5.5, 0.14, 0.14), M.wood); beam.position.set(0, -0.37, z); g.add(beam); }
     // couchette
     const bed = find((b) => near(b.c.z, -5.2) && b.c.y < -1)[0];
     g.add(boxMesh(bed, M.darkWood));
@@ -194,7 +212,7 @@ export class ShipView {
     // coffre
     const chest = find((b) => near(b.c.z, -3.75) && b.c.y < -1)[0];
     g.add(boxMesh(chest, M.darkWood));
-    const lid = mesh(new THREE.BoxGeometry(chest.h.x * 2 + 0.02, 0.08, chest.h.z * 2 + 0.02), M.darkWood); lid.position.set(chest.h.x, 0.04, 0);
+    const lid = mesh(new THREE.BoxGeometry(chest.h.x * 2 + 0.02, 0.08, chest.h.z * 2 + 0.02), M.wood); lid.position.set(chest.h.x, 0.04, 0);
     const band = mesh(new THREE.BoxGeometry(chest.h.x * 2 + 0.04, 0.1, 0.06), M.brass); band.position.set(chest.h.x, 0.04, 0);
     const lock = mesh(new THREE.BoxGeometry(0.04, 0.1, 0.1), M.brass); lock.position.set(chest.h.x * 2 + 0.02, -0.02, 0);
     this.chestLid.add(lid, band, lock);
@@ -205,7 +223,7 @@ export class ShipView {
     // bureau + livre de bord
     const desk = find((b) => near(b.c.z, -5.9) && b.c.y < -1)[0];
     g.add(boxMesh(desk, M.darkWood));
-    const stool = mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.5, 10), M.darkWood); stool.position.set(0.6, LY + 0.25, -5.1); g.add(stool);
+    const stool = mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.5, 10), M.wood); stool.position.set(0.6, LY + 0.25, -5.1); g.add(stool);
     const book = new THREE.Group();
     const cover = mesh(new THREE.BoxGeometry(0.75, 0.04, 0.5), new THREE.MeshStandardMaterial({ color: 0x5a1f14, roughness: 0.8 })); book.add(cover);
     if (isPlayer) {
@@ -231,50 +249,21 @@ export class ShipView {
     if (isPlayer) { this.cabinLight.position.set(0, SHIP.roofY - 0.3, -7.4); g.add(this.cabinLight); }
 
     /* ---------------- ballon, brûleurs ---------------- */
-    const env = new THREE.SphereGeometry(1, 40, 20);
-    env.scale(SHIP.envelope.radius, SHIP.envelope.radius * 0.95, SHIP.envelope.halfLength);
-    this.envMat = (M.envelope as THREE.MeshStandardMaterial).clone();
-    this.envelope = mesh(env, this.envMat);
+    this.envMat = envelopeMaterial();
+    this.envelope = mesh(envelopeGeometry(), this.envMat);
     this.envelope.position.set(0, SHIP.envelope.y, SHIP.envelope.z);
     g.add(this.envelope);
-    for (const sx of [-1, 1]) {
-      const nameTex = plaqueTexture(name.toUpperCase(), 'rgba(0,0,0,0)', '#3a1d10');
-      const label = new THREE.Mesh(new THREE.PlaneGeometry(10, 2.5), new THREE.MeshStandardMaterial({ map: nameTex, transparent: true, roughness: 1 }));
-      label.position.set(sx * (SHIP.envelope.radius + 0.05), SHIP.envelope.y + 1, 0);
-      label.rotation.y = sx * Math.PI / 2;
-      this.envelope.add(label);
-      label.position.sub(this.envelope.position);
-    }
-    for (let z = -12; z <= 12; z += 6) {
-      const t = z / SHIP.envelope.halfLength;
-      const r = SHIP.envelope.radius * Math.sqrt(1 - t * t) + 0.05;
-      const ring = mesh(new THREE.TorusGeometry(r, 0.06, 6, 40), M.brass, false);
-      ring.position.set(0, 0, z); ring.scale.y = 0.95;
-      this.envelope.add(ring);
-    }
-    // jupe (bouche du ballon) et brûleur suspendu
-    const skirtY = SHIP.envelope.y - SHIP.envelope.radius * 0.95 + 0.2;
-    const skirt = mesh(new THREE.CylinderGeometry(1.4, 1.1, 1.3, 16, 1, true), M.envelope); skirt.position.set(SHIP.burner.x, skirtY - 0.3, SHIP.burner.z); g.add(skirt);
-    const burner = new THREE.Group();
-    const frameB = mesh(new THREE.TorusGeometry(0.55, 0.05, 6, 16), M.iron, false); frameB.rotation.x = Math.PI / 2; burner.add(frameB);
-    for (const [x, z, r] of [[-0.22, 0, 0.16], [0.22, 0, 0.2]] as const) {
-      const coil = mesh(new THREE.CylinderGeometry(r, r, 0.35, 12), M.copper, false); coil.position.set(x, 0, z); burner.add(coil);
-    }
-    for (let k = 0; k < 4; k++) {
-      const a = (k / 4) * Math.PI * 2 + Math.PI / 4;
-      const cable = mesh(new THREE.CylinderGeometry(0.015, 0.015, 1.0, 4), M.iron, false);
-      cable.position.set(Math.cos(a) * 0.85, 0.45, Math.sin(a) * 0.85); cable.rotation.z = Math.cos(a) * 0.6; cable.rotation.x = -Math.sin(a) * 0.6;
-      burner.add(cable);
-    }
-    burner.position.copy(this.burnerPos);
-    g.add(burner);
+    const { gear, rudder } = buildEnvelopeGear(name);
+    this.rudder = rudder;
+    this.envelope.add(gear, rudder);
+    const burner = buildBurner(g);
     const flameMat = (c: number, o: number) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, blending: THREE.AdditiveBlending, depthWrite: false });
     this.flamePilot = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.25, 8), flameMat(0x4070ff, 0.9));
-    this.flamePilot.position.set(-0.22, 0.3, 0);
+    this.flamePilot.position.set(-0.24, 0.2, 0);
     this.flameReg = new THREE.Mesh(new THREE.ConeGeometry(0.16, 1, 10).translate(0, 0.5, 0), flameMat(0xffa040, 0.8));
-    this.flameReg.position.set(-0.22, 0.18, 0);
+    this.flameReg.position.set(-0.24, 0.08, 0);
     this.flameMain = new THREE.Mesh(new THREE.ConeGeometry(0.3, 1, 12).translate(0, 0.5, 0), flameMat(0xffc060, 0.85));
-    this.flameMain.position.set(0.22, 0.18, 0);
+    this.flameMain.position.set(0.24, 0.08, 0);
     burner.add(this.flamePilot, this.flameReg, this.flameMain);
     if (isPlayer) { this.burnerLight.position.set(0, -0.4, 0); burner.add(this.burnerLight); }
     // bouteilles de gaz et tuyaux vers le brûleur
@@ -283,28 +272,12 @@ export class ShipView {
         const bottle = mesh(new THREE.CylinderGeometry(0.16, 0.16, 1.4, 12), sx < 0 ? M.copper : M.iron); bottle.position.set(sx * 2.45 + dz * 0.6, 0.72, 8.0 + dz); g.add(bottle);
         const capB = mesh(new THREE.SphereGeometry(0.16, 10, 6, 0, Math.PI * 2, 0, Math.PI / 2), M.brass, false); capB.position.set(sx * 2.45 + dz * 0.6, 1.42, 8.0 + dz); g.add(capB);
       }
-      const hose = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(sx * 2.45, 1.5, 8.0), new THREE.Vector3(sx * 2.6, 2.45, 7.2), new THREE.Vector3(sx * 2.6, 2.45, 0.5),
-        new THREE.Vector3(sx * 1.2, 3.1, -0.6), new THREE.Vector3(sx * 0.3, 3.85, -1.0),
-      ]);
-      g.add(mesh(new THREE.TubeGeometry(hose, 24, 0.03, 5, false), M.blackIron, false));
+      for (const y of [0.35, 1.1]) { const strap = mesh(new THREE.BoxGeometry(0.62, 0.05, 0.72), M.blackIron, false); strap.position.set(sx * 2.45, y, 8.0); g.add(strap); }
+      // du col des bouteilles à la lisse haute, puis descente en col de cygne vers la rampe
+      g.add(pipe([[sx * 2.45, 1.5, 8.0], [sx * 2.62, 2.0, 7.7], [sx * 2.8, 2.42, 6.9], [sx * 2.8, 2.54, 5], [sx * 2.8, 2.55, 1.2], [sx * 2.5, 2.75, 0.2], [sx * 1.5, 3.3, -0.55], [sx * 0.75, 3.74, -0.95], [sx * 0.24, 3.76, -1.0]], 0.024, M.copper, 90, 7));
+      for (const z of [6, 4.4, 3, 1.4]) { const clip = mesh(new THREE.TorusGeometry(0.045, 0.012, 5, 10), M.brass, false); clip.position.set(sx * 2.8, 2.51, z); g.add(clip); }
     }
-    // gréement
-    const pts: number[] = [];
-    for (const z of [-8, -4, 0, 4, 8]) for (const sx of [-1, 1]) {
-      const t = z / SHIP.envelope.halfLength;
-      const r = SHIP.envelope.radius * Math.sqrt(1 - t * t);
-      const hw = Math.min(3.2, outlineHalfWidth(z) - 0.1);
-      pts.push(sx * hw, SHIP.railHeight, z, sx * r * 0.75, SHIP.envelope.y - r * 0.62, z * 1.1);
-    }
-    const rig = new THREE.BufferGeometry(); rig.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    g.add(new THREE.LineSegments(rig, M.rope));
-    // dérive et gouvernail
-    const tail = SHIP.envelope.halfLength;
-    const fin = mesh(new THREE.BoxGeometry(0.15, 5, 3.5), M.envelope); fin.position.set(0, SHIP.envelope.y + 3.6, tail - 1.6); g.add(fin);
-    const finH = mesh(new THREE.BoxGeometry(8, 0.15, 3), M.envelope); finH.position.set(0, SHIP.envelope.y, tail - 1.2); g.add(finH);
-    const rudderBlade = mesh(new THREE.BoxGeometry(0.12, 4.2, 2.2), M.copper); rudderBlade.position.set(0, 0, 1.1);
-    this.rudder.add(rudderBlade); this.rudder.position.set(0, SHIP.envelope.y + 2.8, tail + 0.1); g.add(this.rudder);
+    this.rigging = new Rigging(g);
 
     /* ---------------- chaufferie ---------------- */
     const boilerBox = find((b) => near(b.c.z, 6.6) && near(b.h.x, 1.1))[0];
@@ -312,6 +285,7 @@ export class ShipView {
     const firebox = mesh(worldBox(2.2, 2.3, 0.8, 2), M.blackIron); firebox.position.set(0, 1.15, front + 0.4); g.add(firebox);
     const shell = mesh(new THREE.CylinderGeometry(1.05, 1.05, boilerBox.h.z * 2 - 0.8, 20), M.iron); shell.rotation.x = Math.PI / 2; shell.position.set(0, 1.2, front + 0.8 + (boilerBox.h.z * 2 - 0.8) / 2); g.add(shell);
     for (let z = front + 1.1; z <= front + boilerBox.h.z * 2 - 0.2; z += 0.9) { const bnd = mesh(new THREE.TorusGeometry(1.07, 0.04, 6, 24), M.brass, false); bnd.position.set(0, 1.2, z); g.add(bnd); }
+    boilerDetails(g, front, front + boilerBox.h.z * 2);
     const saddle = mesh(new THREE.BoxGeometry(1.6, 0.2, 2.8), M.blackIron); saddle.position.set(0, 0.1, front + 2.2); g.add(saddle);
     // gueule du foyer et porte
     this.fireGlow = new THREE.MeshBasicMaterial({ color: 0x000000 });
@@ -329,16 +303,18 @@ export class ShipView {
     this.fireLight.position.set(0, 0.8, front - 0.6); if (isPlayer) g.add(this.fireLight);
     // cheminée : monte derrière la chaudière puis part vers la poupe, loin du ballon
     const stackPath = new THREE.CatmullRomCurve3([new THREE.Vector3(0, 2.2, 8.0), new THREE.Vector3(0, 3.1, 8.3), new THREE.Vector3(0, 3.45, 9.6), new THREE.Vector3(0, 3.45, 11.4)]);
-    g.add(mesh(new THREE.TubeGeometry(stackPath, 16, 0.3, 10, false), M.blackIron));
-    const capS = mesh(new THREE.CylinderGeometry(0.42, 0.3, 0.35, 12, 1, true), M.copper); capS.rotation.x = Math.PI / 2; capS.position.copy(this.chimneyTop); g.add(capS);
+    g.add(mesh(new THREE.TubeGeometry(stackPath, 40, 0.3, 18, false), M.blackIron));
+    const capS = mesh(new THREE.CylinderGeometry(0.42, 0.3, 0.35, 12, 1, true), M.copper); capS.rotation.x = Math.PI / 2; capS.position.set(0, 3.45, 11.55); g.add(capS);
+    (capS.material as THREE.Material).side = THREE.DoubleSide;
+    for (const t of [0.02, 0.45, 0.75, 0.98]) { const p = stackPath.getPointAt(t), d = stackPath.getTangentAt(t); const b = mesh(new THREE.TorusGeometry(0.315, 0.03, 7, 22), M.brass, false); b.position.copy(p); b.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), d); g.add(b); }
+    for (const sx of [-1, 1]) g.add(rod(new THREE.Vector3(sx * 0.27, 3.4, 9.9), new THREE.Vector3(sx * 1.35, 1.4, 9.9), 0.02, M.iron));
     // soupape de sûreté et sifflet
     const sv = mesh(new THREE.CylinderGeometry(0.1, 0.13, 0.45, 8), M.brass); sv.position.set(0.6, 2.45, 7.2); g.add(sv);
     const wh = mesh(new THREE.CylinderGeometry(0.08, 0.1, 0.55, 8), M.brass); wh.position.set(-0.5, 2.55, 6.0); g.add(wh);
     const whistleDef = SHIP_CONTROLS.find((c) => c.kind === 'whistle')!;
-    const cord = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(-0.5, 2.3, 6.0), new THREE.Vector3(-0.2, 2.4, 2.0), new THREE.Vector3(whistleDef.pos.x, SHIP.roofY - 0.02, -5.5), new THREE.Vector3(whistleDef.pos.x, SHIP.roofY - 0.02, whistleDef.pos.z),
-    ]);
-    g.add(new THREE.Line(cord, M.rope));
+    const cz = whistleDef.pos.z;
+    g.add(pipe([[-0.5, 2.82, 6.0], [-0.25, 2.93, 4], [0.1, 2.96, 2.25], [0.4, 2.72, -2], [whistleDef.pos.x, SHIP.roofY - 0.12, -5.4], [whistleDef.pos.x, SHIP.roofY - 0.05, cz]], 0.008, M.hemp, 50, 4));
+
     // soute à charbon
     const bunker = find((b) => near(b.c.z, 3.2) && near(b.c.x, -2.3))[0];
     const bunkerWalls = new THREE.Group();
@@ -346,28 +322,34 @@ export class ShipView {
       const wall = mesh(worldBox(w, bunker.h.y * 2 + 0.1, d, 1), M.darkWood); wall.position.set(dx, 0.05, dz); bunkerWalls.add(wall);
     }
     const lip = mesh(worldBox(0.06, bunker.h.y * 2 - 0.3, bunker.h.z * 2, 1), M.darkWood); lip.position.set(bunker.h.x, -0.15, 0); bunkerWalls.add(lip);
-    const bunkerFloor = mesh(new THREE.BoxGeometry(bunker.h.x * 2, 0.08, bunker.h.z * 2), M.darkWood); bunkerFloor.position.y = -bunker.h.y + 0.04; bunkerWalls.add(bunkerFloor);
+    const bunkerFloor = mesh(new THREE.BoxGeometry(bunker.h.x * 2, 0.08, bunker.h.z * 2), M.wood); bunkerFloor.position.y = -bunker.h.y + 0.04; bunkerWalls.add(bunkerFloor);
     bunkerWalls.position.copy(V(bunker.c)); g.add(bunkerWalls);
-    this.coalPile = mesh(new THREE.SphereGeometry(0.7, 10, 6), M.coal); this.coalPile.position.set(bunker.c.x, bunker.c.y + 0.1, bunker.c.z); g.add(this.coalPile);
+    this.coalPile = mesh(coalGeometry(bunker.h.x - 0.06, bunker.h.z - 0.06), M.coal); this.coalPile.position.set(bunker.c.x, bunker.c.y + 0.1, bunker.c.z); g.add(this.coalPile);
     this.controls.set('coalBunker', this.coalPile);
     const shovel = new THREE.Group();
-    const shaft = mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.1, 6), M.darkWood); shaft.rotation.z = 0.35; shovel.add(shaft);
+    const shaft = mesh(new THREE.CylinderGeometry(0.025, 0.025, 1.1, 6), M.wood); shaft.rotation.z = 0.35; shovel.add(shaft);
     const blade = mesh(new THREE.BoxGeometry(0.25, 0.02, 0.3), M.iron); blade.position.set(0.2, -0.55, 0); blade.rotation.z = 1.2; shovel.add(blade);
     shovel.position.set(bunker.c.x + bunker.h.x + 0.1, 0.6, bunker.c.z + bunker.h.z + 0.2); g.add(shovel);
     // alternateur
     const alt = find((b) => near(b.c.z, 3.2) && near(b.c.x, 2.35))[0];
-    g.add(boxMesh(alt, M.iron));
-    const coilA = mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.7, 16), M.copper); coilA.rotation.x = Math.PI / 2; coilA.position.set(alt.c.x + 0.1, alt.c.y + 0.12, alt.c.z); g.add(coilA);
-    const altPipe = new THREE.CatmullRomCurve3([new THREE.Vector3(alt.c.x, 0.7, alt.c.z + 0.5), new THREE.Vector3(1.6, 1.8, 4.2), new THREE.Vector3(1.0, 2.0, 5.0)]);
+    dynamo(g, alt);
+    const altPipe = new THREE.CatmullRomCurve3([new THREE.Vector3(alt.c.x, 0.62, alt.c.z + 0.5), new THREE.Vector3(1.6, 1.8, 4.2), new THREE.Vector3(1.0, 2.0, 5.0)]);
     g.add(mesh(new THREE.TubeGeometry(altPipe, 10, 0.045, 6, false), M.copper, false));
-    const cable = new THREE.CatmullRomCurve3([new THREE.Vector3(alt.c.x + 0.4, 0.9, alt.c.z - 0.4), new THREE.Vector3(3.0, 2.3, 1.5), new THREE.Vector3(2.8, 2.45, -5.5), new THREE.Vector3(0.3, SHIP.roofY - 0.05, -7.4)]);
-    g.add(mesh(new THREE.TubeGeometry(cable, 24, 0.018, 4, false), M.blackIron, false));
+    g.add(pipe([[alt.c.x + 0.4, 0.75, alt.c.z - 0.42], [3.05, 1.3, 2.4], [2.98, 2.2, 2.2], [2.84, 2.43, 1.6], [2.84, 2.43, -5.2], [2.2, 2.52, -6.2], [0.3, SHIP.roofY - 0.05, -7.4]], 0.014, M.blackIron, 70, 5));
     // réservoir d'eau sous la chaufferie (visuel) et machine
     const engine = find((b) => near(b.c.z, 9.4))[0];
-    g.add(boxMesh(engine, M.blackIron));
-    for (const sx of [-1, 1]) {
-      const cyl = mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.8, 12), M.brass); cyl.position.set(sx * 0.8, engine.c.y + engine.h.y + 0.4, engine.c.z); g.add(cyl);
-      const rod = mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.8, 6), M.iron); rod.position.set(sx * 0.8, 0.3, 0); this.piston.add(rod);
+    engineBlock(g, engine, SHIP_PROPS[0].y + 0.55);
+    for (const sx of [-1, 1]) { const rd = mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.8, 10), M.iron); rd.position.set(sx * 0.95, 0.3, 0); this.piston.add(rd); }
+    // volant d'inertie sur l'arbre
+    {
+      const w = this.flywheel;
+      const tr = (o: THREE.Mesh) => { w.add(o); };
+      tr(mesh(new THREE.TorusGeometry(0.62, 0.065, 8, 36).rotateY(Math.PI / 2), M.iron));
+      tr(mesh(new THREE.TorusGeometry(0.62, 0.03, 6, 36).rotateY(Math.PI / 2).translate(0.06, 0, 0), M.brass, false));
+      tr(mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.2, 14).rotateZ(Math.PI / 2), M.brass));
+      for (let k = 0; k < 3; k++) tr(mesh(new THREE.BoxGeometry(0.05, 1.2, 0.07).rotateX((k * Math.PI) / 3), M.iron));
+      bakeStatic(w);
+      w.position.set(0, SHIP_PROPS[0].y + 0.55, engine.c.z); g.add(w);
     }
     this.piston.position.set(0, engine.c.y + engine.h.y + 0.7, engine.c.z); g.add(this.piston);
     // arbres, bras porteurs et nacelles orientables (pivot vertical, renvoi d'angle)
@@ -383,19 +365,9 @@ export class ShipView {
       }
       // couronne d'orientation et carter du renvoi d'angle
       const ring = mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.18, 14), M.brass); ring.position.set(p.x, p.y + 0.42, p.z); g.add(ring);
-      const pod = new THREE.Group(); pod.position.set(p.x, p.y, p.z); g.add(pod);
-      const gear = mesh(new THREE.SphereGeometry(0.36, 12, 8), M.blackIron); pod.add(gear);
-      const nacelle = mesh(new THREE.CylinderGeometry(0.35, 0.25, 1.3, 10), M.copper); nacelle.rotation.x = Math.PI / 2; nacelle.position.set(0, 0, 0.25); pod.add(nacelle);
-      const cone = mesh(new THREE.ConeGeometry(0.34, 0.5, 10), M.copper); cone.rotation.x = -Math.PI / 2; cone.position.set(0, 0, -0.6); pod.add(cone);
-      const prop = new THREE.Group();
-      for (let k = 0; k < 4; k++) {
-        const bladeP = mesh(new THREE.BoxGeometry(0.28, 1.5, 0.05), M.darkWood); bladeP.position.y = 0.75; bladeP.rotation.y = 0.4;
-        const arm = new THREE.Group(); arm.add(bladeP); arm.rotation.z = (k * Math.PI) / 2; prop.add(arm);
-      }
-      prop.position.set(0, 0, 1.0); pod.add(prop); this.props.push(prop); this.pods.push(pod);
+      const { pod, prop } = buildPod(); pod.position.set(p.x, p.y, p.z); g.add(pod);
+      this.props.push(prop); this.pods.push(pod);
     }
-    // ampoule de la chaufferie
-    const engBulb = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 6), this.bulbMat); engBulb.position.set(0, 2.45, 3.6); g.add(engBulb);
 
     /* ---------------- commandes et plaques ---------------- */
     for (const c of SHIP_CONTROLS) {
@@ -417,7 +389,7 @@ export class ShipView {
       if (c.model !== 'none') this.controlAnim.push({ def: c, obj: (obj.userData.moving as THREE.Object3D) ?? obj });
       if (c.plaque) {
         const pw = c.plaque.w ?? 0.4;
-        const plate = new THREE.Mesh(new THREE.PlaneGeometry(pw, pw * 0.35), new THREE.MeshStandardMaterial({ map: plaque2Texture(c.label, c.hint), metalness: 0.55, roughness: 0.45 }));
+        const plate = new THREE.Mesh(new THREE.PlaneGeometry(pw, pw * 0.35), new THREE.MeshStandardMaterial({ map: plaque2Texture(c.label, c.hint), metalness: 0.12, roughness: 0.55 }));
         const dir = new THREE.Vector3(Math.sin(c.facing), 0, Math.cos(c.facing));
         plate.position.copy(V(c.pos)).addScaledVector(dir, c.plaque.out);
         plate.position.y -= c.plaque.down;
@@ -452,33 +424,33 @@ export class ShipView {
     // tableaux latéraux : debout derrière les pupitres, hors du champ de la barre
     SIDE_BOARDS.forEach((b, i) => {
       const w = i === 0 ? 0.86 : 0.6;
-      const board = mesh(new THREE.BoxGeometry(w, 0.36, 0.03), M.darkWood, false); board.position.set(b.x, b.y, b.z); board.rotation.y = b.yaw; g.add(board);
+      const board = mesh(new THREE.BoxGeometry(w, 0.36, 0.03), M.wood, false); board.position.set(b.x, b.y, b.z); board.rotation.y = b.yaw; g.add(board);
       const rimS = mesh(new THREE.BoxGeometry(w + 0.04, 0.4, 0.02), M.brass, false); rimS.position.set(b.x - b.n.x * 0.015, b.y, b.z - b.n.z * 0.015); rimS.rotation.y = b.yaw; g.add(rimS);
       for (const u of [-w / 2 + 0.03, w / 2 - 0.03]) {
         const leg = mesh(new THREE.BoxGeometry(0.03, b.y - 1.0, 0.03), M.blackIron, false);
         leg.position.set(b.x + b.a.x * u - b.n.x * 0.03, (b.y - 0.18 + 1.0) / 2, b.z + b.a.z * u - b.n.z * 0.03); leg.rotation.y = b.yaw; g.add(leg);
       }
-      const pl = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.08), new THREE.MeshStandardMaterial({ map: plaque2Texture(i === 0 ? 'BALLON' : 'ROUTE', i === 0 ? 'Température · gaz · lest' : 'Vitesse air · cap'), metalness: 0.55, roughness: 0.45 }));
+      const pl = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.08), new THREE.MeshStandardMaterial({ map: plaque2Texture(i === 0 ? 'BALLON' : 'ROUTE', i === 0 ? 'Température · gaz · lest' : 'Vitesse air · cap'), metalness: 0.12, roughness: 0.55 }));
       pl.position.set(b.x + b.n.x * 0.02, b.y + 0.24, b.z + b.n.z * 0.02); pl.rotation.y = b.yaw; g.add(pl);
     });
     // météo : baromètre et anémomètre (vent vrai), sur des platines aux deux bouts du tableau
     gauge('barometer', barometerTexture(), (_s, w) => w.weather.pressure, 970, 1040, FWD);
     gauge('windGauge', dialTexture('Vent', 0, 30, 5, { red: 18, unit: 'm/s' }), (s, w) => { const v = windAt(w, s.pos); return Math.hypot(v.x, v.z); }, 0, 30, FWD);
     for (const sx of [-1, 1]) {
-      const plate = mesh(new THREE.BoxGeometry(0.3, 0.42, 0.03), M.darkWood, false); plate.position.set(sx * 1.38, 1.22, -8.375); g.add(plate);
+      const plate = mesh(new THREE.BoxGeometry(0.3, 0.42, 0.03), M.wood, false); plate.position.set(sx * 1.38, 1.22, -8.375); g.add(plate);
       const rimB = mesh(new THREE.BoxGeometry(0.33, 0.45, 0.02), M.brass, false); rimB.position.set(sx * 1.38, 1.22, -8.39); g.add(rimB);
-      const pl = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.09), new THREE.MeshStandardMaterial({ map: plaque2Texture(sx < 0 ? 'BAROMÈTRE' : 'ANÉMOMÈTRE', sx < 0 ? 'Baisse = mauvais temps' : 'Vent vrai à bord'), metalness: 0.55, roughness: 0.45 }));
+      const pl = new THREE.Mesh(new THREE.PlaneGeometry(0.26, 0.09), new THREE.MeshStandardMaterial({ map: plaque2Texture(sx < 0 ? 'BAROMÈTRE' : 'ANÉMOMÈTRE', sx < 0 ? 'Baisse = mauvais temps' : 'Vent vrai à bord'), metalness: 0.12, roughness: 0.55 }));
       pl.position.set(sx * 1.38, 1.07, -8.355); g.add(pl);
     }
     // fanion de proue : indique le vent apparent
     const mast = mesh(new THREE.CylinderGeometry(0.025, 0.035, 2.2, 6), M.blackIron, false); mast.position.set(0, 1.1, -10.05); g.add(mast);
     const ball = mesh(new THREE.SphereGeometry(0.06, 8, 6), M.brass, false); ball.position.set(0, 2.23, -10.05); g.add(ball);
-    const pen = new THREE.Shape(); pen.moveTo(0, 0.18); pen.lineTo(0, -0.18); pen.lineTo(1.3, 0); pen.closePath();
+    const pen = new THREE.Shape(); pen.moveTo(0, 0.18); pen.lineTo(0, -0.18); pen.lineTo(0.95, 0); pen.closePath();
     const penGeo = new THREE.ShapeGeometry(pen); penGeo.rotateY(-Math.PI / 2);
     this.pennant = new THREE.Mesh(penGeo, new THREE.MeshStandardMaterial({ color: 0x8a2018, side: THREE.DoubleSide, roughness: 0.9 }));
     this.pennant.position.set(0, 2.05, -10.05); g.add(this.pennant);
     const smallPlate = (text: string, hint: string, x: number, y: number, z: number, facing: number, w = 0.3) => {
-      const pl = new THREE.Mesh(new THREE.PlaneGeometry(w, w * 0.33), new THREE.MeshStandardMaterial({ map: plaque2Texture(text, hint), metalness: 0.55, roughness: 0.45 }));
+      const pl = new THREE.Mesh(new THREE.PlaneGeometry(w, w * 0.33), new THREE.MeshStandardMaterial({ map: plaque2Texture(text, hint), metalness: 0.12, roughness: 0.55 }));
       pl.position.set(x, y, z); pl.rotation.y = facing; g.add(pl);
     };
     gauge('boilerPressure', dialTexture('Haute pression', 0, 20, 2, { red: 15, unit: 'bar · chaudière' }), (s) => s.boiler.pressure, 0, 20, AFT, 0.2);
@@ -530,13 +502,13 @@ export class ShipView {
     smallPlate('CHARGE', 'Charbon dans le foyer', -0.6, 1.82, 4.6, AFT, 0.26);
     const SIDE_L = Math.PI / 2, SIDE_R = -Math.PI / 2;
     {
-      const bp = mesh(new THREE.BoxGeometry(0.04, 0.5, 0.34), M.darkWood, false); bp.position.set(-1.5, 1.05, 3.2); g.add(bp);
-      const post = mesh(new THREE.BoxGeometry(0.04, 0.3, 0.06), M.darkWood, false); post.position.set(-1.5, 0.82, 3.2); g.add(post);
+      const bp = mesh(new THREE.BoxGeometry(0.04, 0.5, 0.34), M.wood, false); bp.position.set(-1.5, 1.05, 3.2); g.add(bp);
+      const post = mesh(new THREE.BoxGeometry(0.04, 0.3, 0.06), M.wood, false); post.position.set(-1.5, 0.82, 3.2); g.add(post);
     }
     gauge('bunkerLevel', dialTexture('Soute', 0, SHIP.caps.coal, 75, { unit: 'kg' }), (s) => s.tanks.coal, 0, SHIP.caps.coal, SIDE_L, 0.12);
     {
       // tableau électrique contre le bordé, derrière l'alternateur (la vanne reste dégagée)
-      const board = mesh(new THREE.BoxGeometry(0.04, 0.62, 1.3), M.darkWood, false); board.position.set(2.9, 1.55, 3.2); g.add(board);
+      const board = mesh(new THREE.BoxGeometry(0.04, 0.62, 1.3), M.wood, false); board.position.set(2.9, 1.55, 3.2); g.add(board);
       const rimE = mesh(new THREE.BoxGeometry(0.02, 0.65, 1.33), M.brass, false); rimE.position.set(2.92, 1.55, 3.2); g.add(rimE);
     }
     gauge('ammeter', dialTexture('Ampèremètre', -6, 12, 3, { unit: '+ charge · − décharge' }), (s) => ((s.electric.gen ?? 0) - (s.electric.drain ?? 0)) * 1000, -6, 12, SIDE_R, 0.12);
@@ -545,9 +517,9 @@ export class ShipView {
     smallPlate('ACCUS', 'Réserve électrique', 2.875, 1.4, 3.62, SIDE_R, 0.26);
     {
       // tableau « état du navire » sur le pavois bâbord : l'usure se lit d'un coup d'œil
-      const sb = mesh(new THREE.BoxGeometry(0.05, 0.62, 2.0), M.darkWood, false); sb.position.set(-3.16, 1.48, 5.9); g.add(sb);
-      const sr = mesh(new THREE.BoxGeometry(0.02, 0.65, 2.03), M.brass, false); sr.position.set(-3.14, 1.48, 5.9); g.add(sr);
-      for (const z of [5.0, 6.8]) { const leg = mesh(new THREE.BoxGeometry(0.06, 1.2, 0.06), M.darkWood, false); leg.position.set(-3.16, 0.6, z); g.add(leg); }
+      const sb = mesh(new THREE.BoxGeometry(0.05, 0.62, 2.0), M.wood, false); sb.position.set(-3.16, 1.48, 5.9); g.add(sb);
+      const sr = mesh(new THREE.BoxGeometry(0.02, 0.65, 2.03), M.brass, false); sr.position.set(-3.18, 1.48, 5.9); g.add(sr);
+      for (const z of [5.0, 6.8]) { const leg = mesh(new THREE.BoxGeometry(0.06, 1.2, 0.06), M.wood, false); leg.position.set(-3.16, 0.6, z); g.add(leg); }
       smallPlate('ÉTAT DU NAVIRE', 'Usure · cale sèche pour tout refaire', -3.12, 1.86, 5.9, SIDE_L, 0.5);
     }
     gauge('stHull', dialTexture('Coque', 0, 100, 25, { red: 30, unit: '%' }), (s) => s.hull * 100, 0, 100, SIDE_L, 0.11);
@@ -565,7 +537,7 @@ export class ShipView {
     // niveau d'eau
     const glass = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.5, 8), M.glass); glass.position.copy(V(SHIP_GAUGES.waterGlass)); g.add(glass);
     this.waterLevel = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.5, 8), M.water); this.waterLevel.position.copy(V(SHIP_GAUGES.waterGlass)); g.add(this.waterLevel);
-    const wgPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.1), new THREE.MeshStandardMaterial({ map: plaque2Texture('EAU', 'Niveau chaudière'), metalness: 0.6 }));
+    const wgPlate = new THREE.Mesh(new THREE.PlaneGeometry(0.3, 0.1), new THREE.MeshStandardMaterial({ map: plaque2Texture('EAU', 'Niveau chaudière'), metalness: 0.12 }));
     wgPlate.position.copy(V(SHIP_GAUGES.waterGlass)).add(new THREE.Vector3(0, -0.34, -0.02)); wgPlate.rotation.y = Math.PI; g.add(wgPlate);
     // pendule des quartiers
     if (isPlayer) {
@@ -587,11 +559,13 @@ export class ShipView {
     this.props.forEach(dyn);
     this.pods.forEach(dyn);
     dyn(this.governor?.head);
-    [this.pennant, this.rudder, this.piston, this.coalPile, this.coalBed, this.waterLevel, this.furnaceDoor, this.chestLid, this.headingCard, this.envelope, burner, this.clockHands?.h, this.clockHands?.m].forEach(dyn);
+    dyn(this.flywheel);
+    [this.pennant, this.piston, this.coalPile, this.coalBed, this.waterLevel, this.furnaceDoor, this.chestLid, this.headingCard, this.envelope, burner, this.clockHands?.h, this.clockHands?.m].forEach(dyn);
+    regrain(g, M.wood);
     this.details = bakeStatic(g);
     for (const o of this.controls.values()) this.details.push(o);
     for (const n of this.needles) this.details.push(n.obj);
-    this.details.push(this.piston, this.coalPile, this.coalBed, this.waterLevel, this.headingCard);
+    this.details.push(this.flywheel, this.piston, this.coalPile, this.coalBed, this.waterLevel, this.headingCard);
     if (this.clockHands) this.details.push(this.clockHands.h, this.clockHands.m);
   }
 
@@ -607,6 +581,7 @@ export class ShipView {
     this.group.rotation.set(pose.pitch, pose.yaw, pose.roll, 'YXZ');
     const c = s.controls;
     for (const p of this.props) p.rotation.z += s.engine.rpm * dtReal * 18;
+    this.flywheel.rotation.x += s.engine.rpm * dtReal * 9;
     // l'hélice passe par l'extérieur : bâbord tourne d'un côté, tribord de l'autre
     const pods = s.engine.pods ?? [0, 0];
     this.pods.forEach((pod, i) => (pod.rotation.y = (i === 0 ? -1 : 1) * pods[i]));
@@ -708,10 +683,12 @@ export class ShipView {
     const k = 0.86 + 0.14 * warm;
     this.envelope.scale.set(0.95 + 0.05 * warm, k, 1);
     this.envelope.position.y = SHIP.envelope.y - (1 - k) * SHIP.envelope.radius;
+    this.rigging.update(this.envelope);
     // électricité
     if (Math.random() < dtReal * 8) this.flicker = s.electric.charge < 0.15 ? 0.4 + Math.random() * 0.6 : 1;
     const elec = s.electric.lit ? Math.min(1, s.electric.charge * 6) * this.flicker : 0;
     this.bulbMat.emissiveIntensity = elec * 3;
+    this.portholeMat.emissiveIntensity = elec * 1.4;
     this.navRed.emissiveIntensity = elec * 3;
     this.navGreen.emissiveIntensity = elec * 3;
     if (this.isPlayer) {
@@ -719,7 +696,7 @@ export class ShipView {
       let below = false;
       if (camWorld) below = this.group.worldToLocal(camWorld.clone()).y < -0.4;
       this.cabinLight.position.set(0, below ? -0.75 : SHIP.roofY - 0.3, below ? -3.2 : -7.4);
-      this.cabinLight.intensity = elec * (below ? 3 : 2.5);
+      this.cabinLight.intensity = elec * (below ? 4.5 : 2.5);
     }
     this.comfort.update(s, dtReal, camWorld && this.isPlayer ? this.group.worldToLocal(camWorld.clone()) : null, performance.now() / 1000);
     if (this.clockHands) {
@@ -734,73 +711,6 @@ export class ShipView {
 /* Géométries                                                          */
 /* ------------------------------------------------------------------ */
 
-function outlineHalfWidth(z: number): number {
-  const o = [...fullOutline().filter(([x]) => x >= 0)].sort((a, b) => a[1] - b[1]);
-  for (let i = 0; i < o.length - 1; i++) {
-    const [x1, z1] = o[i], [x2, z2] = o[i + 1];
-    if (z >= z1 && z <= z2) return x1 + ((z - z1) / (z2 - z1 || 1)) * (x2 - x1);
-  }
-  return 0;
-}
-
-/** Coque lissée à partir du contour du pont : bordé, étrave et tableau arrière en « bateau ». */
-function hullGeometry(): THREE.BufferGeometry {
-  const ol = fullOutline();
-  const levels = [
-    { y: 0.0, sx: 1.0, sz: 1.0 },
-    { y: -0.9, sx: 1.03, sz: 0.99 },
-    { y: -1.9, sx: 1.0, sz: 0.97 },
-    { y: -2.8, sx: 0.9, sz: 0.93 },
-    { y: -3.35, sx: 0.5, sz: 0.8 },
-  ];
-  const rings = levels.map((l) => ol.map(([x, z]) => new THREE.Vector3(x * l.sx, l.y, z * l.sz)));
-  const pos: number[] = [], uv: number[] = [];
-  const perim: number[] = [0];
-  for (let i = 1; i <= ol.length; i++) perim.push(perim[i - 1] + Math.hypot(ol[i % ol.length][0] - ol[i - 1][0], ol[i % ol.length][1] - ol[i - 1][1]));
-  const tri = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3, ua: number[], ub: number[], uc: number[]) => {
-    pos.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
-    uv.push(...ua, ...ub, ...uc);
-  };
-  for (let l = 0; l < rings.length - 1; l++) {
-    for (let i = 0; i < ol.length; i++) {
-      const j = (i + 1) % ol.length;
-      const a = rings[l][i], b = rings[l][j], c = rings[l + 1][j], d = rings[l + 1][i];
-      const ua = [perim[i] / 2, a.y / 2], ub = [perim[i + 1] / 2, b.y / 2], uc = [perim[i + 1] / 2, c.y / 2], ud = [perim[i] / 2, d.y / 2];
-      tri(a, d, c, ua, ud, uc);
-      tri(a, c, b, ua, uc, ub);
-    }
-  }
-  // fond de cale
-  const keel = rings[rings.length - 1];
-  const faces = THREE.ShapeUtils.triangulateShape(keel.map((p) => new THREE.Vector2(p.x, p.z)), []);
-  for (const [a, b, c] of faces) tri(keel[a], keel[b], keel[c], [keel[a].x / 2, keel[a].z / 2], [keel[b].x / 2, keel[b].z / 2], [keel[c].x / 2, keel[c].z / 2]);
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
-  orientOutward(geo);
-  geo.computeVertexNormals();
-  return geo;
-}
-
-/** Retourne les triangles dont la normale pointe vers l'intérieur de la coque. */
-function orientOutward(geo: THREE.BufferGeometry) {
-  const p = geo.attributes.position as THREE.BufferAttribute;
-  const u = geo.attributes.uv as THREE.BufferAttribute;
-  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), n = new THREE.Vector3(), m = new THREE.Vector3();
-  for (let i = 0; i < p.count; i += 3) {
-    a.fromBufferAttribute(p, i); b.fromBufferAttribute(p, i + 1); c.fromBufferAttribute(p, i + 2);
-    n.subVectors(b, a).cross(m.subVectors(c, a));
-    const centroid = a.clone().add(b).add(c).divideScalar(3);
-    const out = new THREE.Vector3(centroid.x, centroid.y + 1.5, centroid.z * 0.3);
-    if (n.dot(out) < 0) {
-      for (const attr of [p, u]) {
-        const k = attr.itemSize;
-        for (let e = 0; e < k; e++) { const t = attr.getComponent(i + 1, e); attr.setComponent(i + 1, e, attr.getComponent(i + 2, e)); attr.setComponent(i + 2, e, t); }
-      }
-    }
-  }
-}
-
 /** Pont en planches suivant le contour, percé de l'écoutille. */
 function deckGeometry(): THREE.BufferGeometry {
   const shape = new THREE.Shape(fullOutline().map(([x, z]) => new THREE.Vector2(x, z)));
@@ -812,21 +722,25 @@ function deckGeometry(): THREE.BufferGeometry {
   const geo = new THREE.ExtrudeGeometry(shape, { depth: SHIP.deckThickness, bevelEnabled: false });
   geo.rotateX(Math.PI / 2);
   const uv = geo.attributes.uv as THREE.BufferAttribute;
-  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / 2, uv.getY(i) / 2);
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getY(i) / 6, uv.getX(i) / 2.6);
   return geo;
 }
 
 function railing(b: BoxDef): THREE.Object3D {
-  const M = mats();
+  const M = shipMats();
   const g = new THREE.Group();
   const len = b.h.z * 2;
-  const top = mesh(new THREE.BoxGeometry(0.08, 0.07, len + 0.06), M.brass, false); top.position.y = SHIP.railHeight; g.add(top);
-  const mid = mesh(new THREE.BoxGeometry(0.04, 0.04, len), M.brass, false); mid.position.y = SHIP.railHeight * 0.5; g.add(mid);
+  const top = mesh(new THREE.BoxGeometry(0.11, 0.055, len + 0.05), M.wood, false); top.position.y = SHIP.railHeight; g.add(top);
+  const under = mesh(new THREE.BoxGeometry(0.05, 0.03, len), M.brass, false); under.position.y = SHIP.railHeight - 0.04; g.add(under);
+  for (const y of [0.36, 0.72]) { const bar = mesh(new THREE.CylinderGeometry(0.014, 0.014, len, 6).rotateX(Math.PI / 2), M.brass, false); bar.position.y = y; g.add(bar); }
   const n = Math.max(1, Math.round(len / 1.3));
   for (let i = 0; i <= n; i++) {
-    const post = mesh(new THREE.CylinderGeometry(0.035, 0.035, SHIP.railHeight, 6), M.brass, false);
-    post.position.set(0, SHIP.railHeight / 2, -len / 2 + (i / n) * len);
-    g.add(post);
+    const z = -len / 2 + (i / n) * len, end = i === 0 || i === n;
+    const add = (geo: THREE.BufferGeometry, y: number) => { const o = mesh(geo, M.brass, false); o.position.set(0, y, z); g.add(o); };
+    add(new THREE.CylinderGeometry(end ? 0.032 : 0.024, end ? 0.036 : 0.028, SHIP.railHeight - 0.04, 8), (SHIP.railHeight - 0.04) / 2);
+    add(new THREE.CylinderGeometry(0.055, 0.065, 0.03, 8), 0.015);
+    add(new THREE.SphereGeometry(0.036, 7, 5), 0.72);
+    if (end) add(new THREE.SphereGeometry(0.06, 10, 7), SHIP.railHeight + 0.045);
   }
   g.position.set(b.c.x, 0, b.c.z);
   g.rotation.y = b.yaw ?? 0;
@@ -838,10 +752,10 @@ function railing(b: BoxDef): THREE.Object3D {
 /* ------------------------------------------------------------------ */
 
 function valveWheel(color: number, wallMount: boolean): THREE.Object3D {
-  const M = mats();
+  const M = shipMats();
   const g = new THREE.Group();
   const spin = new THREE.Group();
-  const ring = mesh(new THREE.TorusGeometry(0.12, 0.02, 6, 18), new THREE.MeshStandardMaterial({ color, metalness: 0.6, roughness: 0.4 }), false);
+  const ring = mesh(new THREE.TorusGeometry(0.12, 0.02, 6, 18), new THREE.MeshStandardMaterial({ color, metalness: 0.15, roughness: 0.4 }), false);
   spin.add(ring);
   for (let k = 0; k < 3; k++) { const sp = mesh(new THREE.BoxGeometry(0.018, 0.24, 0.018), M.brass, false); sp.rotation.z = (k * Math.PI) / 3; spin.add(sp); }
   const hub = mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.05, 8), M.brass, false); hub.rotation.x = Math.PI / 2; spin.add(hub);
@@ -858,7 +772,7 @@ function valveWheel(color: number, wallMount: boolean): THREE.Object3D {
 }
 
 function lever(knobColor?: number): THREE.Object3D {
-  const M = mats();
+  const M = shipMats();
   const g = new THREE.Group();
   const base = mesh(new THREE.BoxGeometry(0.1, 0.05, 0.2), M.iron, false); base.position.y = -0.1; g.add(base);
   const slot = mesh(new THREE.BoxGeometry(0.03, 0.052, 0.16), M.blackIron, false); slot.position.y = -0.099; g.add(slot);
@@ -872,7 +786,7 @@ function lever(knobColor?: number): THREE.Object3D {
 }
 
 function toggle(color: number): THREE.Object3D {
-  const M = mats();
+  const M = shipMats();
   const g = new THREE.Group();
   const plate = mesh(new THREE.BoxGeometry(0.12, 0.03, 0.14), M.brass, false); plate.position.y = -0.1; g.add(plate);
   const arm = new THREE.Group();
@@ -885,23 +799,27 @@ function toggle(color: number): THREE.Object3D {
 }
 
 function pullHandle(): THREE.Object3D {
-  const M = mats();
+  const M = shipMats();
   const g = new THREE.Group();
   const moving = new THREE.Group();
-  const cord = mesh(new THREE.CylinderGeometry(0.008, 0.008, SHIP.roofY - 2.05, 4), M.darkWood, false); cord.position.y = (SHIP.roofY - 2.05) / 2; moving.add(cord);
-  const handle = mesh(new THREE.TorusGeometry(0.05, 0.012, 6, 12), M.darkWood, false); moving.add(handle);
+  const cord = mesh(new THREE.CylinderGeometry(0.008, 0.008, SHIP.roofY - 2.05, 4), M.wood, false); cord.position.y = (SHIP.roofY - 2.05) / 2; moving.add(cord);
+  const handle = mesh(new THREE.TorusGeometry(0.05, 0.012, 6, 12), M.wood, false); moving.add(handle);
   g.add(moving);
   g.userData.moving = moving;
   return g;
 }
 
 function helmWheel(): THREE.Object3D {
-  const M = mats();
+  const M = shipMats();
   const g = new THREE.Group();
   const spin = new THREE.Group();
-  spin.add(mesh(new THREE.TorusGeometry(0.32, 0.03, 8, 28), M.darkWood, false));
+  { // jante : le fil suit le cercle
+    const rim = new THREE.TorusGeometry(0.32, 0.03, 10, 48), uv = rim.attributes.uv;
+    for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getY(i), uv.getX(i) * 2);
+    spin.add(mesh(rim, M.wood, false));
+  }
   for (let k = 0; k < 8; k++) {
-    const sp = mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.82, 6), M.darkWood, false);
+    const sp = mesh(new THREE.CylinderGeometry(0.018, 0.018, 0.82, 6), M.wood, false);
     sp.rotation.z = (k * Math.PI) / 8;
     spin.add(sp);
   }
@@ -960,37 +878,91 @@ function manualTexture(): THREE.CanvasTexture {
   return texture;
 }
 
-/** Fusionne toutes les pièces fixes par matériau : quelques draw calls au lieu de centaines. */
-function bakeStatic(root: THREE.Group): THREE.Object3D[] {
-  root.updateMatrixWorld(true);
-  const details: THREE.Object3D[] = [];
-  const byMat = new Map<string, { mat: THREE.Material; small: boolean; geos: THREE.BufferGeometry[]; shadow: boolean }>();
-  const victims: THREE.Mesh[] = [];
-  const inv = new THREE.Matrix4().copy(root.matrixWorld).invert();
-  root.traverse((o) => {
-    const m = o as THREE.Mesh;
-    if (!m.isMesh || Array.isArray(m.material)) return;
-    for (let a: THREE.Object3D | null = o; a && a !== root; a = a.parent) if (a.userData.dynamic) return;
-    if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
-    const local = new THREE.Matrix4().multiplyMatrices(inv, m.matrixWorld);
-    const scale = new THREE.Vector3().setFromMatrixScale(local);
-    const small = m.geometry.boundingSphere!.radius * Math.max(scale.x, scale.y, scale.z) < 0.7;
-    const key = m.material.uuid + (small ? ':s' : '');
-    const entry = byMat.get(key) ?? { mat: m.material, small, geos: [], shadow: false };
-    entry.geos.push(m.geometry.clone().applyMatrix4(local));
-    entry.shadow ||= m.castShadow && !small;
-    byMat.set(key, entry);
-    victims.push(m);
-  });
-  for (const e of byMat.values()) {
-    let merged: THREE.BufferGeometry | null = null;
-    try { merged = merge(e.geos); } catch { merged = null; }
-    if (!merged) continue;
-    const out = new THREE.Mesh(merged, e.mat);
-    out.castShadow = e.shadow; out.receiveShadow = true;
-    root.add(out);
-    if (e.small) details.push(out);
+/* ------------------------------------------------------------------ */
+/* Chaufferie : pièces détaillées                                      */
+/* ------------------------------------------------------------------ */
+
+const rivet = (g: THREE.Group, x: number, y: number, z: number, mat: THREE.Material, r = 0.018) => { const o = mesh(new THREE.SphereGeometry(r, 5, 4), mat, false); o.position.set(x, y, z); g.add(o); };
+
+/** Façade du foyer (cornières, rivets, cadre de porte, cendrier), virole rivetée, dôme de vapeur, fond bombé. */
+function boilerDetails(g: THREE.Group, front: number, back: number) {
+  const M = shipMats();
+  const box = (w: number, h: number, d: number, x: number, y: number, z: number, m: THREE.Material) => { const o = mesh(new THREE.BoxGeometry(w, h, d), m, false); o.position.set(x, y, z); g.add(o); };
+  for (const sx of [-1, 1]) {
+    box(0.09, 2.3, 0.05, sx * 1.07, 1.15, front, M.iron); box(0.05, 2.3, 0.09, sx * 1.1, 1.15, front + 0.03, M.iron);
+    for (let y = 0.12; y < 2.3; y += 0.2) rivet(g, sx * 1.07, y, front - 0.03, M.brass);
   }
-  for (const v of victims) v.removeFromParent();
-  return details;
+  box(2.24, 0.09, 0.05, 0, 2.27, front, M.iron); box(2.24, 0.09, 0.05, 0, 0.05, front, M.iron);
+  for (let x = -0.85; x <= 0.86; x += 0.243) { rivet(g, x, 2.27, front - 0.03, M.brass); rivet(g, x, 0.05, front - 0.03, M.brass); }
+  box(2.3, 0.05, 0.9, 0, 2.325, front + 0.4, M.iron);
+  // porte du foyer : cadre et gonds ; cendrier dessous
+  for (const sx of [-1, 1]) box(0.05, 0.62, 0.035, sx * 0.375, 0.75, front - 0.01, M.iron);
+  for (const y of [0.45, 1.05]) box(0.8, 0.05, 0.035, 0, y, front - 0.01, M.iron);
+  for (const y of [0.6, 0.9]) box(0.05, 0.08, 0.07, 0.36, y, front - 0.03, M.brass);
+  box(0.62, 0.16, 0.03, 0, 0.25, front - 0.01, M.iron);
+  for (let k = -2; k <= 2; k++) box(0.06, 0.1, 0.012, k * 0.105, 0.25, front - 0.028, M.webbing);
+  // virole : couture longitudinale et rivets de part et d'autre des cerclages
+  for (let z = front + 1.0; z < back - 0.1; z += 0.9) for (const dz of [0, 0.2]) for (let k = 0; k <= 10; k++) { const a = (k / 10) * Math.PI; rivet(g, Math.cos(a) * 1.055, 1.2 + Math.sin(a) * 1.055, z + dz, M.iron, 0.02); }
+  // fond arrière bombé avec trappe de visite
+  const end = mesh(new THREE.SphereGeometry(1.05, 24, 8, 0, Math.PI * 2, 0, Math.PI / 2).rotateX(Math.PI / 2), M.iron); end.scale.z = 0.2; end.position.set(0, 1.2, back); g.add(end);
+  // dôme de vapeur et raccords
+  const dome = mesh(new THREE.SphereGeometry(0.3, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), M.brass); dome.position.set(0, 2.42, 6.6); g.add(dome);
+  const seat = mesh(new THREE.CylinderGeometry(0.3, 0.34, 0.26, 20), M.brass); seat.position.set(0, 2.3, 6.6); g.add(seat);
+  for (const [x, z] of [[0.6, 7.2], [-0.5, 6.0]]) { const fl = mesh(new THREE.CylinderGeometry(0.16, 0.17, 0.06, 14), M.iron, false); fl.position.set(x, 1.2 + Math.sqrt(1.05 ** 2 - x * x) + 0.02, z); g.add(fl); }
+  // levier et poids de la soupape de sûreté, cloche du sifflet
+  g.add(rod(new THREE.Vector3(0.6, 2.7, 7.2), new THREE.Vector3(1.0, 2.68, 7.2), 0.012, M.iron)); const wt = mesh(new THREE.SphereGeometry(0.05, 10, 8), M.blackIron, false); wt.position.set(0.98, 2.63, 7.2); g.add(wt);
+  const bell = mesh(new THREE.SphereGeometry(0.1, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), M.brass, false); bell.position.set(-0.5, 2.84, 6.0); g.add(bell);
+  // pieds de calage
+  for (const z of [front + 1.3, back - 0.5]) for (const sx of [-1, 1]) box(0.2, 0.5, 0.18, sx * 0.72, 0.25, z, M.blackIron);
+}
+
+/** Dynamo : carter cylindrique à ailettes sur berceau, paliers et balais. */
+function dynamo(g: THREE.Group, b: BoxDef) {
+  const M = shipMats(), { x, z } = b.c;
+  const cyl = (r: number, l: number, dz: number, m: THREE.Material, y = 0.52) => { const o = mesh(new THREE.CylinderGeometry(r, r, l, 22).rotateX(Math.PI / 2), m); o.position.set(x, y, z + dz); g.add(o); };
+  const cradle = mesh(new THREE.BoxGeometry(b.h.x * 2 - 0.1, 0.2, b.h.z * 2), M.blackIron); cradle.position.set(x, 0.1, z); g.add(cradle);
+  cyl(0.38, 0.62, 0, M.iron);
+  for (let k = -3; k <= 3; k++) cyl(0.405, 0.03, k * 0.085, M.copper);
+  for (const s of [-1, 1]) { cyl(0.33, 0.1, s * 0.36, M.brass); cyl(0.12, 0.12, s * 0.45, M.blackIron); for (let k = 0; k < 6; k++) { const a = (k / 6) * Math.PI * 2; rivet(g, x + Math.cos(a) * 0.26, 0.52 + Math.sin(a) * 0.26, z + s * 0.415, M.blackIron, 0.022); } }
+  const box = mesh(new THREE.BoxGeometry(0.16, 0.12, 0.24), M.blackIron); box.position.set(x, 0.92, z); g.add(box);
+  // support de la plaque
+  const pl = mesh(new THREE.BoxGeometry(0.03, 0.32, 0.5), M.wood, false); pl.position.set(x - 0.545, 0.38, z); g.add(pl);
+}
+
+/** Machine : deux bâtis, vilebrequin, cylindres calorifugés à brides, tiroirs. */
+function engineBlock(g: THREE.Group, e: BoxDef, shaftY: number) {
+  const M = shipMats(), z = e.c.z, top = e.c.y + e.h.y;
+  const put = (geo: THREE.BufferGeometry, x: number, y: number, dz: number, m: THREE.Material, sh = true) => { const o = mesh(geo, m, sh); o.position.set(x, y, z + dz); g.add(o); };
+  put(new THREE.BoxGeometry(e.h.x * 2, 0.26, e.h.z * 2), 0, 0.13, 0, M.blackIron);
+  put(new THREE.CylinderGeometry(0.07, 0.07, e.h.x * 2 + 0.05, 12).rotateZ(Math.PI / 2), 0, shaftY, 0, M.iron);
+  for (const s of [-1, 1]) {
+    put(new THREE.BoxGeometry(1.0, top - 0.26, e.h.z * 1.7), s * 0.95, (top + 0.26) / 2, 0, M.iron);
+    put(new THREE.BoxGeometry(1.08, 0.06, e.h.z * 1.85), s * 0.95, top, 0, M.brass, false);
+    // trappes de visite boulonnées sur les deux faces
+    for (const f of [-1, 1]) {
+      put(new THREE.CylinderGeometry(0.27, 0.27, 0.04, 20).rotateX(Math.PI / 2), s * 0.95, 0.82, f * (e.h.z * 0.85 + 0.01), M.blackIron, false);
+      for (let k = 0; k < 8; k++) { const a = (k / 8) * Math.PI * 2; rivet(g, s * 0.95 + Math.cos(a) * 0.22, 0.82 + Math.sin(a) * 0.22, z + f * (e.h.z * 0.85 + 0.035), M.brass, 0.02); }
+    }
+    put(new THREE.CylinderGeometry(0.27, 0.27, 0.74, 24), s * 0.95, top + 0.4, 0, M.brass);
+    for (const y of [0.05, 0.4, 0.77]) put(new THREE.CylinderGeometry(0.32, 0.32, 0.05, 24), s * 0.95, top + y, 0, M.iron, false);
+    for (let k = 0; k < 8; k++) { const a = (k / 8) * Math.PI * 2; rivet(g, s * 0.95 + Math.cos(a) * 0.285, top + 0.81, z + Math.sin(a) * 0.285, M.brass, 0.022); }
+    put(new THREE.CylinderGeometry(0.09, 0.12, 0.1, 12), s * 0.95, top + 0.84, 0, M.brass, false);
+    put(new THREE.BoxGeometry(0.22, 0.5, 0.2), s * 0.95, top + 0.38, -0.36, M.blackIron);
+    g.add(rod(new THREE.Vector3(s * 0.95, top + 0.62, z - 0.36), new THREE.Vector3(s * 0.7, top + 0.05, z - 0.42), 0.04, M.copper));
+  }
+}
+
+/** Tas de charbon : dôme irrégulier et gaillettes, contenu dans les parois de la soute. */
+function coalGeometry(hx: number, hz: number): THREE.BufferGeometry {
+  const rnd = (k: number) => { const v = Math.sin(k * 127.1) * 43758.5453; return v - Math.floor(v); };
+  const top = new THREE.PlaneGeometry(hx * 2, hz * 2, 10, 8).rotateX(-Math.PI / 2);
+  const p = top.attributes.position;
+  const H = (x: number, z: number) => 0.62 * (1 - 0.55 * ((x / hx) ** 2 + (z / hz) ** 2) / 2);
+  for (let i = 0; i < p.count; i++) p.setY(i, H(p.getX(i), p.getZ(i)) + (rnd(i) - 0.5) * 0.07);
+  const geos: THREE.BufferGeometry[] = [top];
+  for (let i = 0; i < 60; i++) {
+    const s = 0.05 + rnd(i + 200) * 0.055, x = (rnd(i + 300) * 2 - 1) * (hx - s), z = (rnd(i + 400) * 2 - 1) * (hz - s);
+    geos.push(new THREE.DodecahedronGeometry(s, 0).rotateX(rnd(i + 500) * 3).rotateY(rnd(i + 600) * 6).translate(x, H(x, z) + s * 0.3, z));
+  }
+  const m = merge(geos); m.computeVertexNormals(); return m;
 }

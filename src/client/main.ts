@@ -27,7 +27,7 @@ async function boot() {
   const loop = (now: number) => {
     requestAnimationFrame(loop);
     if (!game.shouldRender(now)) return;
-    const dt = Math.min(0.1, (now - last) / 1000);
+    const dt = Math.max(0, Math.min(0.1, (now - last) / 1000));
     last = now;
     game.frame(dt);
   };
