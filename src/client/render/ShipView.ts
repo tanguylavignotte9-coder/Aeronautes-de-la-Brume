@@ -964,5 +964,5 @@ function coalGeometry(hx: number, hz: number): THREE.BufferGeometry {
     const s = 0.05 + rnd(i + 200) * 0.055, x = (rnd(i + 300) * 2 - 1) * (hx - s), z = (rnd(i + 400) * 2 - 1) * (hz - s);
     geos.push(new THREE.DodecahedronGeometry(s, 0).rotateX(rnd(i + 500) * 3).rotateY(rnd(i + 600) * 6).translate(x, H(x, z) + s * 0.3, z));
   }
-  const m = merge(geos); m.computeVertexNormals(); return m;
+  const m = merge(geos).toNonIndexed(); m.computeVertexNormals(); return m;
 }

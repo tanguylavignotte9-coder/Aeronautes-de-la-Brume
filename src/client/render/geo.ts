@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 /** Boîte dont les UV sont en unités monde / scale (textures répétées sans étirement). */
 export function worldBox(w: number, h: number, d: number, scale = 4): THREE.BufferGeometry {
@@ -19,12 +18,30 @@ export function placed(g: THREE.BufferGeometry, x: number, y: number, z: number,
   return g;
 }
 
+/** Fusion indexée, par copie directe des tableaux (le monde compte des dizaines de milliers de pièces). */
 export function merge(geos: THREE.BufferGeometry[]): THREE.BufferGeometry {
-  const prepared = geos.map((g) => (g.index ? g.toNonIndexed() : g));
-  for (const g of prepared) {
-    for (const k of Object.keys(g.attributes)) if (!['position', 'normal', 'uv'].includes(k)) g.deleteAttribute(k);
+  const names = (['position', 'normal', 'uv'] as const).filter((k) => geos[0].attributes[k]);
+  let nv = 0, ni = 0;
+  for (const g of geos) {
+    if (names.some((k) => !g.attributes[k])) throw new Error('merge : attributs incompatibles');
+    const n = g.attributes.position.count; nv += n; ni += g.index ? g.index.count : n;
   }
-  return mergeGeometries(prepared, false)!;
+  const out = new THREE.BufferGeometry();
+  for (const k of names) {
+    const size = k === 'uv' ? 2 : 3, a = new Float32Array(nv * size);
+    let o = 0;
+    for (const g of geos) { const src = g.attributes[k].array; a.set(src, o); o += src.length; }
+    out.setAttribute(k, new THREE.BufferAttribute(a, size));
+  }
+  const ix = nv > 65535 ? new Uint32Array(ni) : new Uint16Array(ni);
+  let o = 0, base = 0;
+  for (const g of geos) {
+    const n = g.attributes.position.count;
+    if (g.index) { const src = g.index.array; for (let i = 0; i < src.length; i++) ix[o++] = src[i] + base; } else for (let i = 0; i < n; i++) ix[o++] = base + i;
+    base += n;
+  }
+  out.setIndex(new THREE.BufferAttribute(ix, 1));
+  return out;
 }
 
 export function mesh(g: THREE.BufferGeometry, m: THREE.Material, shadows = true): THREE.Mesh {
